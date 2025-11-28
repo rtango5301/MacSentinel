@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MacSentinel</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+
+<body>
+    <div class="title-bar">
+        <span>MacSentinel</span>
+        <div class="window-controls">
+            <button id="hunter-toggle" class="icon-btn" data-tooltip="Ghost Hunter: Find & Kill Processes">👻</button>
+            <button id="zen-toggle" class="icon-btn" data-tooltip="Zen Mode: Breathing Light Effect">🧘</button>
+        </div>
+    </div>
+    <div class="dashboard">
+        <!-- CPU Card -->
+        <div class="card cpu-card">
+            <div class="card-header">
+                <span class="icon">⚡</span>
+                <h2>CPU</h2>
+            </div>
+            <div class="metric-large" id="cpu-load">0%</div>
+            <div class="metric-detail" id="cpu-cores">Loading cores...</div>
+            <div class="bar-container" id="cpu-bars"></div>
+        </div>
+
+        <!-- Memory Card -->
+        <div class="card memory-card">
+            <div class="card-header">
+                <span class="icon">🧠</span>
+                <h2>Memory</h2>
+            </div>
+            <div class="metric-large" id="mem-used">0 GB</div>
+            <div class="metric-detail" id="mem-total">of 0 GB</div>
+            <div class="progress-bar">
+                <div class="progress-fill" id="mem-progress"></div>
+            </div>
+        </div>
+
+        <!-- Disk Card -->
+        <div class="card disk-card">
+            <div class="card-header">
+                <span class="icon">💾</span>
+                <h2>Disk</h2>
+            </div>
+            <div class="metric-large" id="disk-used">0%</div>
+            <div class="metric-detail" id="disk-free">0 GB Free</div>
+            <div class="progress-bar">
+                <div class="progress-fill" id="disk-progress"></div>
+            </div>
+        </div>
+
+        <!-- Network Card -->
+        <div class="card network-card">
+            <div class="card-header">
+                <span class="icon">🌐</span>
+                <h2>Network</h2>
+            </div>
+            <div class="net-row">
+                <span class="label">↓ Download</span>
+                <span class="value" id="net-down">0 KB/s</span>
+            </div>
+            <div class="net-row">
+                <span class="label">↑ Upload</span>
+                <span class="value" id="net-up">0 KB/s</span>
+            </div>
+            <div class="net-row small-row">
+                <span class="label">Total ↓</span>
+                <span class="value" id="net-total-down">0 GB</span>
+            </div>
+            <div class="net-row small-row">
+                <span class="label">Total ↑</span>
+                <span class="value" id="net-total-up">0 GB</span>
+            </div>
+        </div>
+
+        <!-- Time Travel Controls -->
+        <div class="time-travel-container">
+            <div class="time-label">
+                <span>⏪ Time Travel</span>
+                <span id="time-display">Live</span>
+            </div>
+            <input type="range" id="time-slider" min="0" max="60" value="60" step="1">
+        </div>
+
+        <!-- GPU Card -->
+        <div class="card gpu-card">
+            <div class="card-header">
+                <span class="icon">🖥️</span>
+                <h2>GPU</h2>
+            </div>
+            <div class="metric-medium" id="gpu-name">Loading...</div>
+            <div class="metric-detail" id="gpu-vram"></div>
+        </div>
+    </div>
+
+    <!-- Details Modal -->
+    <div id="modal-overlay" class="modal-overlay">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2 id="modal-title">Details</h2>
+                <button id="modal-close">&times;</button>
+            </div>
+            <div id="modal-body" class="modal-body">
+                <!-- Content injected by JS -->
+            </div>
+        </div>
+    </div>
+
+    <script src="renderer.js"></script>
+</body>
+
+</html>

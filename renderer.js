@@ -1,0 +1,655 @@
+const updateInterval = 1000;
+const historyBuffer = [];
+const MAX_HISTORY = 60;
+let isTimeTraveling = false;
+let currentSnapshot = null;
+
+// Helper to deep clone snapshot
+const clone = (obj) => JSON.parse(JSON.stringify(obj));
+
+async function updateCPU() {
+    try {
+        const load = await window.sys.getCPU();
+        document.getElementById('cpu-load').innerText = Math.round(load.currentLoad) + '%';
+        document.getElementById('cpu-cores').innerText = `${load.cpus.length} Cores`;
+
+        // Zen Mode Breathing Speed
+        // Map 0-100% load to 4s-0.5s duration
+        const duration = 4 - (load.currentLoad / 100) * 3.5;
+        document.body.style.setProperty('--breathing-speed', `${duration}s`);
+
+        const barsContainer = document.getElementById('cpu-bars');
+        // Initialize bars if needed
+        if (barsContainer.children.length !== load.cpus.length) {
+            barsContainer.innerHTML = '';
+            load.cpus.forEach(() => {
+                const bar = document.createElement('div');
+                bar.className = 'cpu-bar';
+                barsContainer.appendChild(bar);
+            });
+        }
+
+        // Update bars
+        const bars = barsContainer.children;
+        load.cpus.forEach((cpu, i) => {
+            if (bars[i]) {
+                bars[i].style.height = `${Math.max(5, cpu.load)}%`;
+            }
+        });
+    } catch (e) { console.error(e); }
+}
+
+async function updateMemory() {
+    try {
+        const mem = await window.sys.getMemory();
+        const usedGB = (mem.active / 1024 / 1024 / 1024).toFixed(1);
+        const totalGB = (mem.total / 1024 / 1024 / 1024).toFixed(1);
+        const percent = (mem.active / mem.total) * 100;
+
+        document.getElementById('mem-used').innerText = `${usedGB} GB`;
+        document.getElementById('mem-total').innerText = `of ${totalGB} GB`;
+        document.getElementById('mem-progress').style.width = `${percent}%`;
+    } catch (e) { console.error(e); }
+}
+
+async function updateDisk() {
+    try {
+        const disks = await window.sys.getDisk();
+        // Usually the first one is main, or filter by mount '/'
+        const root = disks.find(d => d.mount === '/') || disks[0];
+
+        if (root) {
+            const usedGB = (root.used / 1024 / 1024 / 1024).toFixed(0);
+            const totalGB = (root.size / 1024 / 1024 / 1024).toFixed(0);
+            const freeGB = ((root.size - root.used) / 1024 / 1024 / 1024).toFixed(0);
+
+            document.getElementById('disk-used').innerText = `${root.use.toFixed(0)}%`;
+            document.getElementById('disk-free').innerText = `${freeGB} GB Free`;
+            document.getElementById('disk-progress').style.width = `${root.use}%`;
+        }
+    } catch (e) { console.error(e); }
+}
+
+async function updateNetwork() {
+    try {
+        const net = await window.sys.getNetwork();
+        // net is an array of interfaces? No, networkStats returns array.
+        // We usually want the first active one or sum.
+        // systeminformation networkStats returns array of stats for interfaces.
+
+        // Let's sum up rx_sec and tx_sec, and also rx_bytes and tx_bytes
+        let rx = 0;
+        let tx = 0;
+        let totalRx = 0;
+        let totalTx = 0;
+
+        if (Array.isArray(net)) {
+            net.forEach(iface => {
+                rx += iface.rx_sec;
+                tx += iface.tx_sec;
+                totalRx += iface.rx_bytes;
+                totalTx += iface.tx_bytes;
+            });
+        }
+
+        const formatSpeed = (bytes) => {
+            if (bytes > 1024 * 1024) return (bytes / 1024 / 1024).toFixed(2) + ' MB/s';
+            if (bytes > 1024) return (bytes / 1024).toFixed(2) + ' KB/s';
+            return bytes.toFixed(2) + ' B/s';
+        };
+
+        const formatBytes = (bytes) => {
+            if (bytes > 1024 * 1024 * 1024) return (bytes / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+            if (bytes > 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+            return (bytes / 1024).toFixed(1) + ' KB';
+        };
+
+        document.getElementById('net-down').innerText = formatSpeed(rx);
+        document.getElementById('net-up').innerText = formatSpeed(tx);
+        document.getElementById('net-total-down').innerText = formatBytes(totalRx);
+        document.getElementById('net-total-up').innerText = formatBytes(totalTx);
+    } catch (e) { console.error(e); }
+}
+
+async function updateGPU() {
+    try {
+        const gpu = await window.sys.getGPU();
+        // gpu.controllers is array
+        if (gpu.controllers && gpu.controllers.length > 0) {
+            const mainGPU = gpu.controllers[0]; // Usually integrated or main
+            document.getElementById('gpu-name').innerText = mainGPU.model;
+            if (mainGPU.vram) {
+                document.getElementById('gpu-vram').innerText = `VRAM: ${mainGPU.vram} MB`;
+            }
+        }
+    } catch (e) { console.error(e); }
+}
+
+// Modal Logic
+const modalOverlay = document.getElementById('modal-overlay');
+const modalTitle = document.getElementById('modal-title');
+const modalBody = document.getElementById('modal-body');
+const modalClose = document.getElementById('modal-close');
+
+let modalInterval = null;
+
+function showModal(title, content) {
+    modalTitle.innerText = title;
+    modalBody.innerHTML = content;
+    modalOverlay.classList.add('active');
+}
+
+function closeModal() {
+    modalOverlay.classList.remove('active');
+    if (modalInterval) {
+        clearInterval(modalInterval);
+        modalInterval = null;
+    }
+}
+
+modalClose.addEventListener('click', closeModal);
+modalOverlay.addEventListener('click', (e) => {
+    if (e.target === modalOverlay) closeModal();
+});
+
+// --- Dynamic Modal Refresh Functions ---
+
+async function refreshCPUModal() {
+    try {
+        const details = await window.sys.getCPUDetails();
+        let content = `
+            <div class="detail-row"><span class="detail-label">Manufacturer</span><span class="detail-value">${details.cpu.manufacturer}</span></div>
+            <div class="detail-row"><span class="detail-label">Brand</span><span class="detail-value">${details.cpu.brand}</span></div>
+            <div class="detail-row"><span class="detail-label">Speed</span><span class="detail-value">${details.speed.avg} GHz</span></div>
+            <div class="detail-row"><span class="detail-label">Cores</span><span class="detail-value">${details.cpu.cores} Physical / ${details.cpu.physicalCores} Logical</span></div>
+            <div class="detail-row"><span class="detail-label">Processes</span><span class="detail-value">${details.processes.all}</span></div>
+            <div class="detail-row"><span class="detail-label">Running</span><span class="detail-value">${details.processes.running}</span></div>
+            <div class="detail-row"><span class="detail-label">Temperature</span><span class="detail-value">${details.temp.main > 0 ? details.temp.main + '°C' : 'N/A'}</span></div>
+        `;
+
+        // Add Core Usage Bars
+        content += `<div class="modal-section-title">Core Usage</div>`;
+        details.currentLoad.cpus.forEach((core, i) => {
+            content += `
+                <div class="modal-bar-group">
+                    <div class="modal-bar-label">
+                        <span>Core ${i}</span>
+                        <span>${core.load.toFixed(1)}%</span>
+                    </div>
+                    <div class="modal-bar-track">
+                        <div class="modal-bar-fill" style="width: ${core.load}%; background-color: var(--accent-cpu);"></div>
+                    </div>
+                </div>
+            `;
+        });
+
+        modalBody.innerHTML = content;
+    } catch (e) {
+        console.error(e);
+        modalBody.innerHTML = `<div style="color:red; padding:20px;">Error loading CPU details:<br>${e.message}<br><pre>${e.stack}</pre></div>`;
+    }
+}
+
+async function refreshMemoryModal() {
+    try {
+        const mem = await window.sys.getMemory();
+        const formatGB = (bytes) => (bytes / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+        let content = `
+            <div class="detail-row"><span class="detail-label">Total</span><span class="detail-value">${formatGB(mem.total)}</span></div>
+            <div class="detail-row"><span class="detail-label">Free</span><span class="detail-value">${formatGB(mem.free)}</span></div>
+            <div class="detail-row"><span class="detail-label">Used</span><span class="detail-value">${formatGB(mem.used)}</span></div>
+            <div class="detail-row"><span class="detail-label">Active</span><span class="detail-value">${formatGB(mem.active)}</span></div>
+            <div class="detail-row"><span class="detail-label">Available</span><span class="detail-value">${formatGB(mem.available)}</span></div>
+            <div class="detail-row"><span class="detail-label">Swap Used</span><span class="detail-value">${formatGB(mem.swapused)}</span></div>
+        `;
+
+        // Add Memory Composition Stacked Bar
+        // User requested Used vs Available
+        const availablePct = (mem.available / mem.total) * 100;
+        const usedPct = 100 - availablePct; // This "Used" is (Total - Available)
+
+        content += `
+            <div class="modal-section-title">Memory Composition</div>
+            <div class="stacked-bar-track">
+                <div class="stacked-segment" style="width: ${usedPct}%; background-color: var(--accent-mem);" title="Used"></div>
+                <div class="stacked-segment" style="width: ${availablePct}%; background-color: #444;" title="Available"></div>
+            </div>
+            <div class="legend-container">
+                <div class="legend-item"><div class="legend-color" style="background-color: var(--accent-mem);"></div>Used (${usedPct.toFixed(1)}%)</div>
+                <div class="legend-item"><div class="legend-color" style="background-color: #444;"></div>Available (${availablePct.toFixed(1)}%)</div>
+            </div>
+        `;
+
+        modalBody.innerHTML = content;
+    } catch (e) {
+        console.error(e);
+        modalBody.innerHTML = `<div style="color:red; padding:20px;">Error loading Memory details:<br>${e.message}</div>`;
+    }
+}
+
+async function refreshDiskModal() {
+    try {
+        const details = await window.sys.getDiskDetails();
+        let content = '';
+
+        // Disk Layout (Physical Disks)
+        if (details.diskLayout && details.diskLayout.length > 0) {
+            content += `<div class="modal-section-title">Physical Disks</div>`;
+            details.diskLayout.forEach(d => {
+                content += `
+                    <div class="detail-row"><span class="detail-label">${d.name}</span><span class="detail-value">${(d.size / 1024 / 1024 / 1024).toFixed(0)} GB (${d.type})</span></div>
+                 `;
+            });
+        }
+
+        // Storage Usage Bars for Mounts
+        const fsSize = await window.sys.getDisk(); // Need fsSize for usage bars
+        content += `<div class="modal-section-title">Mount Usage</div>`;
+        fsSize.forEach(mount => {
+            content += `
+                <div class="modal-bar-group">
+                    <div class="modal-bar-label">
+                        <span>${mount.mount} (${mount.fs})</span>
+                        <span>${mount.use.toFixed(1)}%</span>
+                    </div>
+                    <div class="modal-bar-track">
+                        <div class="modal-bar-fill" style="width: ${mount.use}%; background-color: var(--accent-disk);"></div>
+                    </div>
+                </div>
+            `;
+        });
+
+        // I/O Stats
+        if (details.disksIO) {
+            content += `<h3>I/O Statistics</h3>`;
+            content += `
+                <div class="detail-row"><span class="detail-label">Read Sec</span><span class="detail-value">${(details.disksIO.rIO_sec || 0).toFixed(1)} ops/s</span></div>
+                <div class="detail-row"><span class="detail-label">Write Sec</span><span class="detail-value">${(details.disksIO.wIO_sec || 0).toFixed(1)} ops/s</span></div>
+            `;
+        }
+        modalBody.innerHTML = content;
+    } catch (e) { console.error(e); }
+}
+
+async function refreshNetworkModal() {
+    try {
+        const interfaces = await window.sys.getNetworkDetails();
+        let content = '';
+
+        interfaces.forEach(iface => {
+            if (!iface.internal && iface.ip4) {
+                content += `<h3>${iface.ifaceName}</h3>`;
+                content += `
+                    <div class="detail-row"><span class="detail-label">Type</span><span class="detail-value">${iface.type}</span></div>
+                    <div class="detail-row"><span class="detail-label">IPv4</span><span class="detail-value">${iface.ip4}</span></div>
+                    <div class="detail-row"><span class="detail-label">MAC</span><span class="detail-value">${iface.mac}</span></div>
+                    <div class="detail-row"><span class="detail-label">Speed</span><span class="detail-value">${iface.speed > 0 ? iface.speed + ' Mbit/s' : 'Unknown'}</span></div>
+                 `;
+            }
+        });
+
+        // Add Live Traffic Bars (Global)
+        const netStats = await window.sys.getNetwork();
+        let rx = 0, tx = 0;
+        if (Array.isArray(netStats)) {
+            netStats.forEach(n => { rx += n.rx_sec; tx += n.tx_sec; });
+        }
+
+        // Auto-scale bars based on 100Mbps (12.5MB/s) reference for visualization, or just log scale
+        // Let's use a dynamic scale where 1MB/s is 50%? No, that's arbitrary.
+        // Let's just visualize the ratio between Up and Down?
+        // Or just show them as bars relative to a "High Speed" cap like 50 MB/s.
+        const maxSpeed = 50 * 1024 * 1024; // 50 MB/s cap for bar
+        const rxPct = Math.min(100, (rx / maxSpeed) * 100);
+        const txPct = Math.min(100, (tx / maxSpeed) * 100);
+
+        const formatSpeed = (bytes) => {
+            if (bytes > 1024 * 1024) return (bytes / 1024 / 1024).toFixed(2) + ' MB/s';
+            if (bytes > 1024) return (bytes / 1024).toFixed(2) + ' KB/s';
+            return bytes.toFixed(2) + ' B/s';
+        };
+
+        content += `<div class="modal-section-title">Live Traffic (Cap: 50 MB/s)</div>`;
+        content += `
+            <div class="modal-bar-group">
+                <div class="modal-bar-label">
+                    <span>Download</span>
+                    <span>${formatSpeed(rx)}</span>
+                </div>
+                <div class="modal-bar-track">
+                    <div class="modal-bar-fill" style="width: ${rxPct}%; background-color: #00f2fe;"></div>
+                </div>
+            </div>
+            <div class="modal-bar-group">
+                <div class="modal-bar-label">
+                    <span>Upload</span>
+                    <span>${formatSpeed(tx)}</span>
+                </div>
+                <div class="modal-bar-track">
+                    <div class="modal-bar-fill" style="width: ${txPct}%; background-color: #af52de;"></div>
+                </div>
+            </div>
+        `;
+        modalBody.innerHTML = content;
+    } catch (e) { console.error(e); }
+}
+
+// Card Click Handlers
+
+document.querySelector('.cpu-card').addEventListener('click', () => {
+    showModal('CPU Details', 'Loading...');
+    refreshCPUModal();
+    modalInterval = setInterval(refreshCPUModal, 1000);
+});
+
+document.querySelector('.memory-card').addEventListener('click', () => {
+    showModal('Memory Details', 'Loading...');
+    refreshMemoryModal();
+    modalInterval = setInterval(refreshMemoryModal, 1000);
+});
+
+document.querySelector('.disk-card').addEventListener('click', () => {
+    showModal('Disk Details', 'Loading...');
+    refreshDiskModal();
+    modalInterval = setInterval(refreshDiskModal, 1000);
+});
+
+document.querySelector('.network-card').addEventListener('click', () => {
+    showModal('Network Details', 'Loading...');
+    refreshNetworkModal();
+    modalInterval = setInterval(refreshNetworkModal, 1000);
+});
+
+document.querySelector('.gpu-card').addEventListener('click', async () => {
+    // GPU is mostly static, but we can refresh it anyway or just load once
+    try {
+        const gpu = await window.sys.getGPU();
+        let content = '';
+
+        if (gpu.controllers) {
+            gpu.controllers.forEach((c, i) => {
+                content += `<h3>GPU ${i + 1}</h3>`;
+                content += `
+                    <div class="detail-row"><span class="detail-label">Model</span><span class="detail-value">${c.model}</span></div>
+                    <div class="detail-row"><span class="detail-label">Vendor</span><span class="detail-value">${c.vendor}</span></div>
+                    <div class="detail-row"><span class="detail-label">VRAM</span><span class="detail-value">${c.vram || 'N/A'} MB</span></div>
+                    <div class="detail-row"><span class="detail-label">Bus</span><span class="detail-value">${c.bus || 'N/A'}</span></div>
+                `;
+            });
+        }
+
+        if (gpu.displays) {
+            content += `<h3>Displays</h3>`;
+            gpu.displays.forEach(d => {
+                content += `
+                    <div class="detail-row"><span class="detail-label">${d.model || 'Monitor'}</span><span class="detail-value">${d.resolutionx}x${d.resolutiony}</span></div>
+                 `;
+            });
+        }
+
+        showModal('GPU Details', content);
+    } catch (e) { console.error(e); }
+});
+
+// Zen Mode Toggle
+const zenToggle = document.getElementById('zen-toggle');
+zenToggle.addEventListener('click', () => {
+    document.body.classList.toggle('zen-mode');
+    // Optional: Toggle button text/icon if needed
+});
+
+
+
+// Ghost Process Hunter Logic
+const hunterToggle = document.getElementById('hunter-toggle');
+let processSortBy = 'cpu'; // 'cpu' or 'mem'
+
+function isCriticalProcess(proc) {
+    const criticalNames = ['kernel_task', 'launchd', 'WindowServer', 'syslogd', 'UserEventAgent', 'kextd', 'fseventsd', 'loginwindow', 'dock', 'finder'];
+    const isRoot = proc.user === 'root' || proc.user === '_windowserver' || proc.user.startsWith('_');
+    return isRoot || criticalNames.includes(proc.name);
+}
+
+async function refreshHunterModal() {
+    try {
+        const data = await window.sys.getProcesses();
+
+        // 1. Get Top 20 hogs first (regardless of type) to ensure we don't miss high-load system apps
+        // 2. Then sort that subset: Safe processes first, then Critical, then by resource
+        const topProcesses = data.list.sort((a, b) => {
+            if (processSortBy === 'mem') return b.mem - a.mem;
+            return b.cpu - a.cpu;
+        }).slice(0, 20);
+
+        const processes = topProcesses.sort((a, b) => {
+            const aCrit = isCriticalProcess(a);
+            const bCrit = isCriticalProcess(b);
+
+            // If one is critical and the other isn't, put critical last (return 1)
+            if (aCrit !== bCrit) return aCrit ? 1 : -1;
+
+            // Otherwise sort by resource
+            if (processSortBy === 'mem') return b.mem - a.mem;
+            return b.cpu - a.cpu;
+        });
+
+        const cpuClass = processSortBy === 'cpu' ? 'active-sort' : '';
+        const memClass = processSortBy === 'mem' ? 'active-sort' : '';
+
+        let content = `
+            <div class="process-table-header">
+                <span class="col-name">Name</span>
+                <span class="col-pid">PID</span>
+                <span class="col-user">User</span>
+                <span class="col-cpu ${cpuClass}" onclick="setProcessSort('cpu')">CPU ${processSortBy === 'cpu' ? '▼' : ''}</span>
+                <span class="col-mem ${memClass}" onclick="setProcessSort('mem')">Mem ${processSortBy === 'mem' ? '▼' : ''}</span>
+                <span class="col-action">Action</span>
+            </div>
+            <div class="process-list">
+        `;
+
+        processes.forEach(p => {
+            const isCritical = isCriticalProcess(p);
+            const rowClass = isCritical ? 'process-row critical' : 'process-row safe';
+            const statusIcon = isCritical ? '🔴' : '🟢';
+            const actionBtn = isCritical
+                ? `<button class="kill-btn disabled" disabled title="System Process">🔒</button>`
+                : `<button class="kill-btn" onclick="killProcess(${p.pid}, '${p.name}')">💀</button>`;
+
+            content += `
+                <div class="${rowClass}">
+                    <span class="col-name" title="${p.command}">${statusIcon} ${p.name}</span>
+                    <span class="col-pid">${p.pid}</span>
+                    <span class="col-user">${p.user}</span>
+                    <span class="col-cpu">${p.cpu.toFixed(1)}%</span>
+                    <span class="col-mem">${(p.mem).toFixed(1)}%</span>
+                    <span class="col-action">${actionBtn}</span>
+                </div>
+            `;
+        });
+
+        content += `</div>`;
+
+        // Inject global handlers if not exists
+        if (!window.killProcess) {
+            window.killProcess = async (pid, name) => {
+                if (confirm(`Are you sure you want to kill ${name} (PID: ${pid})?`)) {
+                    const result = await window.sys.killProcess(pid);
+                    if (result.success) refreshHunterModal();
+                    else alert('Failed to kill process: ' + result.error);
+                }
+            };
+        }
+
+        if (!window.setProcessSort) {
+            window.setProcessSort = (sortBy) => {
+                processSortBy = sortBy;
+                refreshHunterModal();
+            };
+        }
+
+        modalBody.innerHTML = content;
+    } catch (e) { console.error(e); }
+}
+
+hunterToggle.addEventListener('click', () => {
+    showModal('Ghost Process Hunter 👻', 'Loading processes...');
+    refreshHunterModal();
+    modalInterval = setInterval(refreshHunterModal, 2000); // Refresh every 2s
+});
+const timeSlider = document.getElementById('time-slider');
+const timeDisplay = document.getElementById('time-display');
+
+timeSlider.addEventListener('input', (e) => {
+    const val = parseInt(e.target.value);
+    if (val === MAX_HISTORY) {
+        isTimeTraveling = false;
+        timeDisplay.innerText = 'Live';
+        // Resume live updates immediately
+        if (currentSnapshot) restoreSnapshot(currentSnapshot);
+    } else {
+        isTimeTraveling = true;
+        const secondsAgo = MAX_HISTORY - val;
+
+        // Timestamp-based lookup for accuracy
+        const now = Date.now();
+        const targetTime = now - (secondsAgo * 1000);
+
+        // Find closest snapshot
+        let closestSnap = null;
+        let minDiff = Infinity;
+
+        for (const snap of historyBuffer) {
+            const diff = Math.abs(snap.timestamp - targetTime);
+            if (diff < minDiff) {
+                minDiff = diff;
+                closestSnap = snap;
+            }
+        }
+
+        if (closestSnap) {
+            // Format time
+            const date = new Date(closestSnap.timestamp);
+            const timeStr = date.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            timeDisplay.innerText = `${timeStr} (-${secondsAgo}s)`;
+            restoreSnapshot(closestSnap);
+        } else {
+            timeDisplay.innerText = `No Data (-${secondsAgo}s)`;
+        }
+    }
+});
+
+function saveSnapshot(cpu, mem, disk, net) {
+    const snapshot = { cpu, mem, disk, net, timestamp: Date.now() };
+    currentSnapshot = snapshot; // Keep latest for resume
+
+    historyBuffer.push(snapshot);
+    if (historyBuffer.length > MAX_HISTORY) {
+        historyBuffer.shift();
+    }
+}
+
+function restoreSnapshot(snap) {
+    if (!snap) return;
+
+    // CPU
+    document.getElementById('cpu-load').innerText = Math.round(snap.cpu.currentLoad) + '%';
+    document.getElementById('cpu-cores').innerText = `${snap.cpu.cpus.length} Cores`;
+    const barsContainer = document.getElementById('cpu-bars');
+    const bars = barsContainer.children;
+    snap.cpu.cpus.forEach((c, i) => {
+        if (bars[i]) bars[i].style.height = `${Math.max(5, c.load)}%`;
+    });
+
+    // Memory
+    const usedGB = (snap.mem.active / 1024 / 1024 / 1024).toFixed(1);
+    const totalGB = (snap.mem.total / 1024 / 1024 / 1024).toFixed(1);
+    const percent = (snap.mem.active / snap.mem.total) * 100;
+    document.getElementById('mem-used').innerText = `${usedGB} GB`;
+    document.getElementById('mem-total').innerText = `of ${totalGB} GB`;
+    document.getElementById('mem-progress').style.width = `${percent}%`;
+
+    // Disk
+    const root = snap.disk;
+    if (root) {
+        const freeGB = ((root.size - root.used) / 1024 / 1024 / 1024).toFixed(0);
+        document.getElementById('disk-used').innerText = `${root.use.toFixed(0)}%`;
+        document.getElementById('disk-free').innerText = `${freeGB} GB Free`;
+        document.getElementById('disk-progress').style.width = `${root.use}%`;
+    }
+
+    // Network
+    const formatSpeed = (bytes) => {
+        if (bytes > 1024 * 1024) return (bytes / 1024 / 1024).toFixed(2) + ' MB/s';
+        if (bytes > 1024) return (bytes / 1024).toFixed(2) + ' KB/s';
+        return bytes.toFixed(2) + ' B/s';
+    };
+    const formatBytes = (bytes) => {
+        if (bytes > 1024 * 1024 * 1024) return (bytes / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+        if (bytes > 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+        return (bytes / 1024).toFixed(1) + ' KB';
+    };
+
+    document.getElementById('net-down').innerText = formatSpeed(snap.net.rx);
+    document.getElementById('net-up').innerText = formatSpeed(snap.net.tx);
+    document.getElementById('net-total-down').innerText = formatBytes(snap.net.totalRx);
+    document.getElementById('net-total-up').innerText = formatBytes(snap.net.totalTx);
+}
+
+// Loop
+setInterval(async () => {
+    if (isTimeTraveling) return; // Pause updates if time traveling
+
+    try {
+        // Fetch all data in parallel for snapshot consistency
+        const [cpu, mem, disks, net] = await Promise.all([
+            window.sys.getCPU(),
+            window.sys.getMemory(),
+            window.sys.getDisk(),
+            window.sys.getNetwork()
+        ]);
+
+        // Process Data
+        // Disk
+        const rootDisk = disks.find(d => d.mount === '/') || disks[0];
+
+        // Network
+        let rx = 0, tx = 0, totalRx = 0, totalTx = 0;
+        if (Array.isArray(net)) {
+            net.forEach(iface => {
+                rx += iface.rx_sec;
+                tx += iface.tx_sec;
+                totalRx += iface.rx_bytes;
+                totalTx += iface.tx_bytes;
+            });
+        }
+        const netData = { rx, tx, totalRx, totalTx };
+
+        // Save to history
+        saveSnapshot(cpu, mem, rootDisk, netData);
+
+        // Update UI (Live)
+        restoreSnapshot({ cpu, mem, disk: rootDisk, net: netData });
+
+        // Zen Mode Logic
+        const duration = 4 - (cpu.currentLoad / 100) * 3.5;
+        document.body.style.setProperty('--breathing-speed', `${duration}s`);
+
+        // Ensure bars exist
+        const barsContainer = document.getElementById('cpu-bars');
+        if (barsContainer.children.length !== cpu.cpus.length) {
+            barsContainer.innerHTML = '';
+            cpu.cpus.forEach(() => {
+                const bar = document.createElement('div');
+                bar.className = 'cpu-bar';
+                barsContainer.appendChild(bar);
+            });
+        }
+
+    } catch (e) { console.error(e); }
+
+}, updateInterval);
+
+// Initial Load
+// updateCPU(); ... removed individual calls in favor of loop
+updateGPU();
