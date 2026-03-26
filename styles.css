@@ -593,3 +593,68 @@ body.zen-mode .container {
     border-radius: 2px;
     margin-right: 5px;
 }
+
+/* Threshold Warning Styles */
+@keyframes pulse-warning {
+    0%, 100% { box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3); }
+    50% { box-shadow: 0 4px 20px rgba(255, 149, 0, 0.5); }
+}
+
+@keyframes pulse-critical {
+    0%, 100% { box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3); }
+    50% { box-shadow: 0 4px 20px rgba(255, 45, 85, 0.6); }
+}
+
+.card.warning-high {
+    border: 2px solid var(--accent-disk);
+    animation: pulse-warning 2s infinite ease-in-out;
+}
+
+.card.warning-critical {
+    border: 2px solid var(--accent-gpu);
+    animation: pulse-critical 1s infinite ease-in-out;
+}
+
+.card.warning-high .metric-large,
+.card.warning-critical .metric-large {
+    animation: none;
+}
+
+.card.warning-critical .metric-large {
+    color: var(--accent-gpu) !important;
+}
+
+/* Process Search Filter */
+.process-search {
+    width: 100%;
+    padding: 10px 15px;
+    margin-bottom: 15px;
+    background: #3a3a3a;
+    border: 1px solid #555;
+    border-radius: 8px;
+    color: #fff;
+    font-size: 0.95em;
+    outline: none;
+    transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.process-search:focus {
+    border-color: #00f2fe;
+    box-shadow: 0 0 0 2px rgba(0, 242, 254, 0.2);
+}
+
+.process-search::placeholder {
+    color: #888;
+}
+
+.process-list {
+    max-height: 400px;
+    overflow-y: auto;
+}
+
+.no-results {
+    text-align: center;
+    padding: 20px;
+    color: #888;
+    font-style: italic;
+}
