@@ -4,6 +4,22 @@ const MAX_HISTORY = 60;
 let isTimeTraveling = false;
 let currentSnapshot = null;
 
+// Session Statistics
+const sessionStats = {
+    peakCPU: 0,
+    peakMemory: 0,
+    cpuSamples: [],
+    memorySamples: [],
+    sessionStart: Date.now(),
+    totalNetworkDown: 0,
+    totalNetworkUp: 0,
+    initialNetworkDown: null,
+    initialNetworkUp: null
+};
+
+// Process Hunter filter
+let processFilter = '';
+
 // Helper to deep clone snapshot
 const clone = (obj) => JSON.parse(JSON.stringify(obj));
 
@@ -150,6 +166,38 @@ function closeModal() {
 modalClose.addEventListener('click', closeModal);
 modalOverlay.addEventListener('click', (e) => {
     if (e.target === modalOverlay) closeModal();
+});
+
+// Keyboard Shortcuts
+document.addEventListener('keydown', (e) => {
+    // Escape - Close modal
+    if (e.key === 'Escape') {
+        closeModal();
+        return;
+    }
+
+    // Cmd/Ctrl + Z - Toggle Zen Mode
+    if ((e.metaKey || e.ctrlKey) && e.key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        document.body.classList.toggle('zen-mode');
+        return;
+    }
+
+    // Cmd/Ctrl + P - Open Process Hunter
+    if ((e.metaKey || e.ctrlKey) && e.key === 'p') {
+        e.preventDefault();
+        showModal('Ghost Process Hunter 👻', 'Loading processes...');
+        refreshHunterModal();
+        modalInterval = setInterval(refreshHunterModal, 2000);
+        return;
+    }
+
+    // Cmd/Ctrl + S - Open Session Stats
+    if ((e.metaKey || e.ctrlKey) && e.key === 's') {
+        e.preventDefault();
+        showSessionStatsModal();
+        return;
+    }
 });
 
 // --- Dynamic Modal Refresh Functions ---
@@ -416,10 +464,22 @@ async function refreshHunterModal() {
 
         // 1. Get Top 20 hogs first (regardless of type) to ensure we don't miss high-load system apps
         // 2. Then sort that subset: Safe processes first, then Critical, then by resource
-        const topProcesses = data.list.sort((a, b) => {
+        let topProcesses = data.list.sort((a, b) => {
             if (processSortBy === 'mem') return b.mem - a.mem;
             return b.cpu - a.cpu;
-        }).slice(0, 20);
+        });
+
+        // Apply filter if present
+        if (processFilter) {
+            const filterLower = processFilter.toLowerCase();
+            topProcesses = topProcesses.filter(p =>
+                p.name.toLowerCase().includes(filterLower) ||
+                p.command.toLowerCase().includes(filterLower) ||
+                p.pid.toString().includes(filterLower)
+            );
+        }
+
+        topProcesses = topProcesses.slice(0, 20);
 
         const processes = topProcesses.sort((a, b) => {
             const aCrit = isCriticalProcess(a);
@@ -437,6 +497,7 @@ async function refreshHunterModal() {
         const memClass = processSortBy === 'mem' ? 'active-sort' : '';
 
         let content = `
+            <input type="text" class="process-search" placeholder="Search processes by name or PID..." value="${processFilter}" oninput="updateProcessFilter(this.value)">
             <div class="process-table-header">
                 <span class="col-name">Name</span>
                 <span class="col-pid">PID</span>
@@ -448,25 +509,29 @@ async function refreshHunterModal() {
             <div class="process-list">
         `;
 
-        processes.forEach(p => {
-            const isCritical = isCriticalProcess(p);
-            const rowClass = isCritical ? 'process-row critical' : 'process-row safe';
-            const statusIcon = isCritical ? '🔴' : '🟢';
-            const actionBtn = isCritical
-                ? `<button class="kill-btn disabled" disabled title="System Process">🔒</button>`
-                : `<button class="kill-btn" onclick="killProcess(${p.pid}, '${p.name}')">💀</button>`;
+        if (processes.length === 0) {
+            content += `<div class="no-results">No processes match "${processFilter}"</div>`;
+        } else {
+            processes.forEach(p => {
+                const isCritical = isCriticalProcess(p);
+                const rowClass = isCritical ? 'process-row critical' : 'process-row safe';
+                const statusIcon = isCritical ? '🔴' : '🟢';
+                const actionBtn = isCritical
+                    ? `<button class="kill-btn disabled" disabled title="System Process">🔒</button>`
+                    : `<button class="kill-btn" onclick="killProcess(${p.pid}, '${p.name.replace(/'/g, "\\'")}')">💀</button>`;
 
-            content += `
-                <div class="${rowClass}">
-                    <span class="col-name" title="${p.command}">${statusIcon} ${p.name}</span>
-                    <span class="col-pid">${p.pid}</span>
-                    <span class="col-user">${p.user}</span>
-                    <span class="col-cpu">${p.cpu.toFixed(1)}%</span>
-                    <span class="col-mem">${(p.mem).toFixed(1)}%</span>
-                    <span class="col-action">${actionBtn}</span>
-                </div>
-            `;
-        });
+                content += `
+                    <div class="${rowClass}">
+                        <span class="col-name" title="${p.command}">${statusIcon} ${p.name}</span>
+                        <span class="col-pid">${p.pid}</span>
+                        <span class="col-user">${p.user}</span>
+                        <span class="col-cpu">${p.cpu.toFixed(1)}%</span>
+                        <span class="col-mem">${(p.mem).toFixed(1)}%</span>
+                        <span class="col-action">${actionBtn}</span>
+                    </div>
+                `;
+            });
+        }
 
         content += `</div>`;
 
@@ -488,6 +553,13 @@ async function refreshHunterModal() {
             };
         }
 
+        if (!window.updateProcessFilter) {
+            window.updateProcessFilter = (value) => {
+                processFilter = value;
+                refreshHunterModal();
+            };
+        }
+
         modalBody.innerHTML = content;
     } catch (e) { console.error(e); }
 }
@@ -496,6 +568,12 @@ hunterToggle.addEventListener('click', () => {
     showModal('Ghost Process Hunter 👻', 'Loading processes...');
     refreshHunterModal();
     modalInterval = setInterval(refreshHunterModal, 2000); // Refresh every 2s
+});
+
+// Session Stats Toggle
+const statsToggle = document.getElementById('stats-toggle');
+statsToggle.addEventListener('click', () => {
+    showSessionStatsModal();
 });
 const timeSlider = document.getElementById('time-slider');
 const timeDisplay = document.getElementById('time-display');
@@ -628,6 +706,9 @@ setInterval(async () => {
         // Save to history
         saveSnapshot(cpu, mem, rootDisk, netData);
 
+        // Update session statistics and threshold warnings
+        updateSessionStats(cpu, mem, netData);
+
         // Update UI (Live)
         restoreSnapshot({ cpu, mem, disk: rootDisk, net: netData });
 
@@ -649,6 +730,103 @@ setInterval(async () => {
     } catch (e) { console.error(e); }
 
 }, updateInterval);
+
+// Session Stats Modal
+function showSessionStatsModal() {
+    const formatDuration = (ms) => {
+        const seconds = Math.floor(ms / 1000);
+        const minutes = Math.floor(seconds / 60);
+        const hours = Math.floor(minutes / 60);
+        if (hours > 0) return `${hours}h ${minutes % 60}m ${seconds % 60}s`;
+        if (minutes > 0) return `${minutes}m ${seconds % 60}s`;
+        return `${seconds}s`;
+    };
+
+    const formatBytes = (bytes) => {
+        if (bytes > 1024 * 1024 * 1024) return (bytes / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+        if (bytes > 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+        return (bytes / 1024).toFixed(1) + ' KB';
+    };
+
+    const avgCPU = sessionStats.cpuSamples.length > 0
+        ? (sessionStats.cpuSamples.reduce((a, b) => a + b, 0) / sessionStats.cpuSamples.length).toFixed(1)
+        : 0;
+    const avgMemory = sessionStats.memorySamples.length > 0
+        ? (sessionStats.memorySamples.reduce((a, b) => a + b, 0) / sessionStats.memorySamples.length).toFixed(1)
+        : 0;
+
+    const content = `
+        <div class="modal-section-title">Session Duration</div>
+        <div class="detail-row"><span class="detail-label">Started</span><span class="detail-value">${new Date(sessionStats.sessionStart).toLocaleTimeString()}</span></div>
+        <div class="detail-row"><span class="detail-label">Duration</span><span class="detail-value">${formatDuration(Date.now() - sessionStats.sessionStart)}</span></div>
+
+        <div class="modal-section-title">CPU Statistics</div>
+        <div class="detail-row"><span class="detail-label">Peak Usage</span><span class="detail-value" style="color: var(--accent-cpu);">${sessionStats.peakCPU.toFixed(1)}%</span></div>
+        <div class="detail-row"><span class="detail-label">Average Usage</span><span class="detail-value">${avgCPU}%</span></div>
+        <div class="detail-row"><span class="detail-label">Samples</span><span class="detail-value">${sessionStats.cpuSamples.length}</span></div>
+
+        <div class="modal-section-title">Memory Statistics</div>
+        <div class="detail-row"><span class="detail-label">Peak Usage</span><span class="detail-value" style="color: var(--accent-mem);">${sessionStats.peakMemory.toFixed(1)}%</span></div>
+        <div class="detail-row"><span class="detail-label">Average Usage</span><span class="detail-value">${avgMemory}%</span></div>
+
+        <div class="modal-section-title">Network Statistics (This Session)</div>
+        <div class="detail-row"><span class="detail-label">Total Downloaded</span><span class="detail-value" style="color: var(--accent-net);">${formatBytes(sessionStats.totalNetworkDown)}</span></div>
+        <div class="detail-row"><span class="detail-label">Total Uploaded</span><span class="detail-value" style="color: var(--accent-net);">${formatBytes(sessionStats.totalNetworkUp)}</span></div>
+
+        <div class="modal-section-title">Keyboard Shortcuts</div>
+        <div class="detail-row"><span class="detail-label">Zen Mode</span><span class="detail-value">Cmd+Z</span></div>
+        <div class="detail-row"><span class="detail-label">Process Hunter</span><span class="detail-value">Cmd+P</span></div>
+        <div class="detail-row"><span class="detail-label">Session Stats</span><span class="detail-value">Cmd+S</span></div>
+        <div class="detail-row"><span class="detail-label">Close Modal</span><span class="detail-value">Esc</span></div>
+    `;
+
+    showModal('Session Statistics 📊', content);
+}
+
+// Update session stats with threshold warnings
+function updateSessionStats(cpu, mem, netData) {
+    // Track CPU
+    const cpuLoad = cpu.currentLoad;
+    sessionStats.cpuSamples.push(cpuLoad);
+    if (cpuLoad > sessionStats.peakCPU) sessionStats.peakCPU = cpuLoad;
+
+    // Track Memory
+    const memPercent = (mem.active / mem.total) * 100;
+    sessionStats.memorySamples.push(memPercent);
+    if (memPercent > sessionStats.peakMemory) sessionStats.peakMemory = memPercent;
+
+    // Track Network (session totals)
+    if (sessionStats.initialNetworkDown === null) {
+        sessionStats.initialNetworkDown = netData.totalRx;
+        sessionStats.initialNetworkUp = netData.totalTx;
+    }
+    sessionStats.totalNetworkDown = netData.totalRx - sessionStats.initialNetworkDown;
+    sessionStats.totalNetworkUp = netData.totalTx - sessionStats.initialNetworkUp;
+
+    // Threshold Warnings
+    const cpuCard = document.querySelector('.cpu-card');
+    const memCard = document.querySelector('.memory-card');
+
+    if (cpuLoad > 90) {
+        cpuCard.classList.add('warning-critical');
+        cpuCard.classList.remove('warning-high');
+    } else if (cpuLoad > 75) {
+        cpuCard.classList.add('warning-high');
+        cpuCard.classList.remove('warning-critical');
+    } else {
+        cpuCard.classList.remove('warning-high', 'warning-critical');
+    }
+
+    if (memPercent > 90) {
+        memCard.classList.add('warning-critical');
+        memCard.classList.remove('warning-high');
+    } else if (memPercent > 85) {
+        memCard.classList.add('warning-high');
+        memCard.classList.remove('warning-critical');
+    } else {
+        memCard.classList.remove('warning-high', 'warning-critical');
+    }
+}
 
 // Initial Load
 // updateCPU(); ... removed individual calls in favor of loop
