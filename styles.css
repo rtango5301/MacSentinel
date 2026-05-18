@@ -658,3 +658,126 @@ body.zen-mode .container {
     color: #888;
     font-style: italic;
 }
+
+/* Battery Card */
+.battery-card .metric-large {
+    color: var(--accent-mem);
+}
+
+.battery-card .progress-fill {
+    background-color: var(--accent-mem);
+    transition: width 0.5s ease, background-color 0.3s ease;
+}
+
+/* Settings Modal */
+.settings-help {
+    font-size: 0.85em;
+    color: var(--text-secondary);
+    margin: 5px 0 8px 0;
+}
+
+.settings-select {
+    width: 100%;
+    padding: 8px 12px;
+    background: #3a3a3a;
+    border: 1px solid #555;
+    border-radius: 6px;
+    color: #fff;
+    font-size: 0.95em;
+    outline: none;
+    cursor: pointer;
+    margin-bottom: 5px;
+}
+
+.settings-select:focus {
+    border-color: #00f2fe;
+}
+
+.settings-btn {
+    padding: 8px 16px;
+    background: #3a3a3a;
+    border: 1px solid #555;
+    border-radius: 6px;
+    color: #fff;
+    cursor: pointer;
+    font-size: 0.9em;
+    transition: background 0.2s, border-color 0.2s;
+}
+
+.settings-btn:hover {
+    background: #00f2fe;
+    border-color: #00f2fe;
+    color: #000;
+}
+
+/* Mini Mode */
+body.mini-mode {
+    padding-bottom: 0;
+    overflow: hidden;
+}
+
+body.mini-mode .title-bar {
+    height: 24px;
+    font-size: 0.75em;
+}
+
+body.mini-mode .title-bar .icon-btn {
+    font-size: 0.9em;
+}
+
+body.mini-mode .dashboard {
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    padding: 6px;
+    height: calc(100vh - 24px);
+    overflow: hidden;
+}
+
+body.mini-mode .card {
+    padding: 6px 8px;
+    border-radius: 6px;
+    box-shadow: none;
+}
+
+body.mini-mode .card-header {
+    margin-bottom: 2px;
+}
+
+body.mini-mode .card-header h2 {
+    font-size: 0.7em;
+}
+
+body.mini-mode .card-header .icon {
+    font-size: 0.9em;
+    margin-right: 4px;
+}
+
+body.mini-mode .metric-large {
+    font-size: 1.3em;
+    margin-bottom: 0;
+}
+
+body.mini-mode .metric-medium,
+body.mini-mode .metric-detail,
+body.mini-mode .bar-container,
+body.mini-mode .net-row.small-row,
+body.mini-mode .time-travel-container,
+body.mini-mode .progress-bar {
+    display: none;
+}
+
+body.mini-mode .net-row {
+    margin-top: 2px;
+    font-size: 0.7em;
+}
+
+body.mini-mode .net-row .label,
+body.mini-mode .net-row .value {
+    font-size: 0.85em;
+}
+
+/* Hide GPU and Disk in mini mode to save space - show only CPU, Memory, Network, Battery */
+body.mini-mode .disk-card,
+body.mini-mode .gpu-card {
+    display: none;
+}

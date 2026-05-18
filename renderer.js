@@ -1,8 +1,17 @@
-const updateInterval = 1000;
+// User-configurable settings (persisted in localStorage)
+const settings = {
+    refreshRate: parseInt(localStorage.getItem('refreshRate')) || 1000,
+    historyLength: parseInt(localStorage.getItem('historyLength')) || 60
+};
+
+let updateInterval = settings.refreshRate;
 const historyBuffer = [];
-const MAX_HISTORY = 60;
+let MAX_HISTORY = settings.historyLength;
 let isTimeTraveling = false;
 let currentSnapshot = null;
+let mainLoopHandle = null;
+let isMiniMode = false;
+let hasBattery = false;
 
 // Session Statistics
 const sessionStats = {
@@ -141,6 +150,41 @@ async function updateGPU() {
     } catch (e) { console.error(e); }
 }
 
+async function updateBattery() {
+    try {
+        const battery = await window.sys.getBattery();
+        const card = document.getElementById('battery-card');
+
+        if (!battery.hasBattery) {
+            card.style.display = 'none';
+            hasBattery = false;
+            return;
+        }
+
+        hasBattery = true;
+        card.style.display = '';
+
+        const pct = battery.percent || 0;
+        document.getElementById('battery-percent').innerText = `${pct}%`;
+        document.getElementById('battery-progress').style.width = `${pct}%`;
+
+        let status = battery.isCharging ? '⚡ Charging' : '🔋 On battery';
+        if (battery.acConnected && !battery.isCharging) status = '🔌 Plugged in';
+        if (battery.timeRemaining && battery.timeRemaining > 0 && !battery.isCharging) {
+            const hrs = Math.floor(battery.timeRemaining / 60);
+            const mins = battery.timeRemaining % 60;
+            status += ` • ${hrs}h ${mins}m left`;
+        }
+        document.getElementById('battery-status').innerText = status;
+
+        // Color the progress bar based on level
+        const fill = document.getElementById('battery-progress');
+        if (pct <= 20) fill.style.backgroundColor = 'var(--accent-gpu)';
+        else if (pct <= 50) fill.style.backgroundColor = 'var(--accent-disk)';
+        else fill.style.backgroundColor = 'var(--accent-mem)';
+    } catch (e) { console.error(e); }
+}
+
 // Modal Logic
 const modalOverlay = document.getElementById('modal-overlay');
 const modalTitle = document.getElementById('modal-title');
@@ -196,6 +240,20 @@ document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 's') {
         e.preventDefault();
         showSessionStatsModal();
+        return;
+    }
+
+    // Cmd/Ctrl + M - Toggle Mini Mode
+    if ((e.metaKey || e.ctrlKey) && e.key === 'm') {
+        e.preventDefault();
+        toggleMiniMode();
+        return;
+    }
+
+    // Cmd/Ctrl + , - Open Settings
+    if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+        e.preventDefault();
+        showSettingsModal();
         return;
     }
 });
@@ -575,8 +633,119 @@ const statsToggle = document.getElementById('stats-toggle');
 statsToggle.addEventListener('click', () => {
     showSessionStatsModal();
 });
+
+// Settings Modal
+const settingsToggle = document.getElementById('settings-toggle');
+settingsToggle.addEventListener('click', showSettingsModal);
+
+function showSettingsModal() {
+    const refreshOptions = [
+        { value: 1000, label: '1 second (default)' },
+        { value: 2000, label: '2 seconds' },
+        { value: 5000, label: '5 seconds' }
+    ];
+    const historyOptions = [
+        { value: 60, label: '60 seconds (default)' },
+        { value: 120, label: '2 minutes' },
+        { value: 300, label: '5 minutes' }
+    ];
+
+    const refreshHtml = refreshOptions.map(o =>
+        `<option value="${o.value}" ${settings.refreshRate === o.value ? 'selected' : ''}>${o.label}</option>`
+    ).join('');
+    const historyHtml = historyOptions.map(o =>
+        `<option value="${o.value}" ${settings.historyLength === o.value ? 'selected' : ''}>${o.label}</option>`
+    ).join('');
+
+    const content = `
+        <div class="modal-section-title">Refresh Rate</div>
+        <p class="settings-help">How often metrics update. Higher intervals reduce CPU usage.</p>
+        <select class="settings-select" id="settings-refresh">${refreshHtml}</select>
+
+        <div class="modal-section-title">Time Travel History</div>
+        <p class="settings-help">How far back you can scrub through past metrics.</p>
+        <select class="settings-select" id="settings-history">${historyHtml}</select>
+
+        <div class="modal-section-title">Export Data</div>
+        <p class="settings-help">Save current history buffer to a JSON file.</p>
+        <button class="settings-btn" onclick="exportHistoryJSON()">Export History (${historyBuffer.length} snapshots)</button>
+
+        <div style="margin-top: 20px; display:flex; gap:10px; justify-content:flex-end;">
+            <button class="settings-btn" onclick="applySettings()">Apply</button>
+        </div>
+    `;
+
+    showModal('Settings ⚙️', content);
+
+    if (!window.applySettings) {
+        window.applySettings = () => {
+            const newRate = parseInt(document.getElementById('settings-refresh').value);
+            const newHistory = parseInt(document.getElementById('settings-history').value);
+
+            if (newRate !== settings.refreshRate) {
+                settings.refreshRate = newRate;
+                updateInterval = newRate;
+                localStorage.setItem('refreshRate', newRate);
+                startMainLoop();
+            }
+
+            if (newHistory !== settings.historyLength) {
+                settings.historyLength = newHistory;
+                MAX_HISTORY = newHistory;
+                localStorage.setItem('historyLength', newHistory);
+                // Trim buffer if shrinking
+                while (historyBuffer.length > MAX_HISTORY) historyBuffer.shift();
+                // Update slider range
+                timeSlider.max = MAX_HISTORY;
+                timeSlider.value = MAX_HISTORY;
+            }
+
+            closeModal();
+        };
+    }
+
+    if (!window.exportHistoryJSON) {
+        window.exportHistoryJSON = () => {
+            const data = {
+                exportedAt: new Date().toISOString(),
+                sessionStart: new Date(sessionStats.sessionStart).toISOString(),
+                snapshotCount: historyBuffer.length,
+                snapshots: historyBuffer
+            };
+            const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `macsentinel-history-${Date.now()}.json`;
+            a.click();
+            URL.revokeObjectURL(url);
+        };
+    }
+}
+
+// Mini Mode Toggle
+const miniToggle = document.getElementById('mini-toggle');
+miniToggle.addEventListener('click', toggleMiniMode);
+
+async function toggleMiniMode() {
+    isMiniMode = !isMiniMode;
+    if (isMiniMode) {
+        document.body.classList.add('mini-mode');
+        await window.sys.resizeWindow({ width: 280, height: 200, alwaysOnTop: true });
+        miniToggle.setAttribute('data-tooltip', 'Exit Mini Mode (Cmd+M)');
+    } else {
+        document.body.classList.remove('mini-mode');
+        await window.sys.resizeWindow({ width: 800, height: 600, alwaysOnTop: false });
+        miniToggle.setAttribute('data-tooltip', 'Mini Mode (Cmd+M)');
+    }
+}
+
 const timeSlider = document.getElementById('time-slider');
 const timeDisplay = document.getElementById('time-display');
+
+// Apply persisted history length to slider
+timeSlider.max = MAX_HISTORY;
+timeSlider.value = MAX_HISTORY;
 
 timeSlider.addEventListener('input', (e) => {
     const val = parseInt(e.target.value);
@@ -674,8 +843,8 @@ function restoreSnapshot(snap) {
     document.getElementById('net-total-up').innerText = formatBytes(snap.net.totalTx);
 }
 
-// Loop
-setInterval(async () => {
+// Main loop tick - extracted so we can restart with new interval
+async function mainLoopTick() {
     if (isTimeTraveling) return; // Pause updates if time traveling
 
     try {
@@ -712,6 +881,9 @@ setInterval(async () => {
         // Update UI (Live)
         restoreSnapshot({ cpu, mem, disk: rootDisk, net: netData });
 
+        // Update battery (cheap, just an additional IPC call)
+        updateBattery();
+
         // Zen Mode Logic
         const duration = 4 - (cpu.currentLoad / 100) * 3.5;
         document.body.style.setProperty('--breathing-speed', `${duration}s`);
@@ -728,8 +900,14 @@ setInterval(async () => {
         }
 
     } catch (e) { console.error(e); }
+}
 
-}, updateInterval);
+function startMainLoop() {
+    if (mainLoopHandle) clearInterval(mainLoopHandle);
+    mainLoopHandle = setInterval(mainLoopTick, updateInterval);
+}
+
+startMainLoop();
 
 // Session Stats Modal
 function showSessionStatsModal() {
@@ -777,6 +955,8 @@ function showSessionStatsModal() {
         <div class="detail-row"><span class="detail-label">Zen Mode</span><span class="detail-value">Cmd+Z</span></div>
         <div class="detail-row"><span class="detail-label">Process Hunter</span><span class="detail-value">Cmd+P</span></div>
         <div class="detail-row"><span class="detail-label">Session Stats</span><span class="detail-value">Cmd+S</span></div>
+        <div class="detail-row"><span class="detail-label">Mini Mode</span><span class="detail-value">Cmd+M</span></div>
+        <div class="detail-row"><span class="detail-label">Settings</span><span class="detail-value">Cmd+,</span></div>
         <div class="detail-row"><span class="detail-label">Close Modal</span><span class="detail-value">Esc</span></div>
     `;
 
@@ -829,5 +1009,5 @@ function updateSessionStats(cpu, mem, netData) {
 }
 
 // Initial Load
-// updateCPU(); ... removed individual calls in favor of loop
 updateGPU();
+updateBattery();

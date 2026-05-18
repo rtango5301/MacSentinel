@@ -97,3 +97,17 @@ ipcMain.handle('kill-process', async (event, pid) => {
     }
 });
 
+ipcMain.handle('get-battery-metrics', async () => {
+    const battery = await si.battery();
+    return battery;
+});
+
+ipcMain.handle('resize-window', async (event, { width, height, alwaysOnTop }) => {
+    const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+    if (win) {
+        win.setSize(width, height, true);
+        win.setAlwaysOnTop(alwaysOnTop === true);
+    }
+    return { success: true };
+});
+
