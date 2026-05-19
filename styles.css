@@ -385,11 +385,21 @@ body.zen-mode .container {
     border: none;
     font-size: 1.5em;
     cursor: pointer;
-    transition: transform 0.2s;
+    transition: transform 0.2s, outline 0.2s;
+    border-radius: 4px;
 }
 
 .icon-btn:hover {
     transform: scale(1.2);
+}
+
+.icon-btn:focus {
+    outline: 2px solid #00f2fe;
+    outline-offset: 2px;
+}
+
+.icon-btn:focus:not(:focus-visible) {
+    outline: none;
 }
 
 /* Time Travel */
@@ -608,11 +618,13 @@ body.zen-mode .container {
 .card.warning-high {
     border: 2px solid var(--accent-disk);
     animation: pulse-warning 2s infinite ease-in-out;
+    will-change: box-shadow;
 }
 
 .card.warning-critical {
     border: 2px solid var(--accent-gpu);
     animation: pulse-critical 1s infinite ease-in-out;
+    will-change: box-shadow;
 }
 
 .card.warning-high .metric-large,

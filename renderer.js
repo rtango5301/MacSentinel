@@ -12,6 +12,9 @@ let currentSnapshot = null;
 let mainLoopHandle = null;
 let isMiniMode = false;
 let hasBattery = false;
+let isUpdating = false; // Guard flag to prevent async overlap
+
+const MAX_STAT_SAMPLES = 3600; // Cap session stats at 1 hour of samples
 
 // Session Statistics
 const sessionStats = {
@@ -31,6 +34,17 @@ let processFilter = '';
 
 // Helper to deep clone snapshot
 const clone = (obj) => JSON.parse(JSON.stringify(obj));
+
+// HTML escape helper to prevent injection
+function escapeHtml(str) {
+    if (typeof str !== 'string') return str;
+    return str
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
 
 async function updateCPU() {
     try {
@@ -194,6 +208,11 @@ const modalClose = document.getElementById('modal-close');
 let modalInterval = null;
 
 function showModal(title, content) {
+    // Clear any existing modal interval to prevent orphaned intervals
+    if (modalInterval) {
+        clearInterval(modalInterval);
+        modalInterval = null;
+    }
     modalTitle.innerText = title;
     modalBody.innerHTML = content;
     modalOverlay.classList.add('active');
@@ -554,35 +573,39 @@ async function refreshHunterModal() {
         const cpuClass = processSortBy === 'cpu' ? 'active-sort' : '';
         const memClass = processSortBy === 'mem' ? 'active-sort' : '';
 
+        const escapedFilter = escapeHtml(processFilter);
         let content = `
-            <input type="text" class="process-search" placeholder="Search processes by name or PID..." value="${processFilter}" oninput="updateProcessFilter(this.value)">
+            <input type="text" class="process-search" id="process-search-input" placeholder="Search processes by name or PID..." value="${escapedFilter}">
             <div class="process-table-header">
                 <span class="col-name">Name</span>
                 <span class="col-pid">PID</span>
                 <span class="col-user">User</span>
-                <span class="col-cpu ${cpuClass}" onclick="setProcessSort('cpu')">CPU ${processSortBy === 'cpu' ? '▼' : ''}</span>
-                <span class="col-mem ${memClass}" onclick="setProcessSort('mem')">Mem ${processSortBy === 'mem' ? '▼' : ''}</span>
+                <span class="col-cpu ${cpuClass}" data-sort="cpu">CPU ${processSortBy === 'cpu' ? '▼' : ''}</span>
+                <span class="col-mem ${memClass}" data-sort="mem">Mem ${processSortBy === 'mem' ? '▼' : ''}</span>
                 <span class="col-action">Action</span>
             </div>
-            <div class="process-list">
+            <div class="process-list" id="process-list">
         `;
 
         if (processes.length === 0) {
-            content += `<div class="no-results">No processes match "${processFilter}"</div>`;
+            content += `<div class="no-results">No processes match "${escapedFilter}"</div>`;
         } else {
             processes.forEach(p => {
                 const isCritical = isCriticalProcess(p);
                 const rowClass = isCritical ? 'process-row critical' : 'process-row safe';
                 const statusIcon = isCritical ? '🔴' : '🟢';
+                const safeName = escapeHtml(p.name);
+                const safeCommand = escapeHtml(p.command);
+                const safeUser = escapeHtml(p.user);
                 const actionBtn = isCritical
                     ? `<button class="kill-btn disabled" disabled title="System Process">🔒</button>`
-                    : `<button class="kill-btn" onclick="killProcess(${p.pid}, '${p.name.replace(/'/g, "\\'")}')">💀</button>`;
+                    : `<button class="kill-btn" data-pid="${p.pid}" data-name="${safeName}">💀</button>`;
 
                 content += `
                     <div class="${rowClass}">
-                        <span class="col-name" title="${p.command}">${statusIcon} ${p.name}</span>
+                        <span class="col-name" title="${safeCommand}">${statusIcon} ${safeName}</span>
                         <span class="col-pid">${p.pid}</span>
-                        <span class="col-user">${p.user}</span>
+                        <span class="col-user">${safeUser}</span>
                         <span class="col-cpu">${p.cpu.toFixed(1)}%</span>
                         <span class="col-mem">${(p.mem).toFixed(1)}%</span>
                         <span class="col-action">${actionBtn}</span>
@@ -593,32 +616,40 @@ async function refreshHunterModal() {
 
         content += `</div>`;
 
-        // Inject global handlers if not exists
-        if (!window.killProcess) {
-            window.killProcess = async (pid, name) => {
-                if (confirm(`Are you sure you want to kill ${name} (PID: ${pid})?`)) {
-                    const result = await window.sys.killProcess(pid);
-                    if (result.success) refreshHunterModal();
-                    else alert('Failed to kill process: ' + result.error);
-                }
-            };
-        }
-
-        if (!window.setProcessSort) {
-            window.setProcessSort = (sortBy) => {
-                processSortBy = sortBy;
-                refreshHunterModal();
-            };
-        }
-
-        if (!window.updateProcessFilter) {
-            window.updateProcessFilter = (value) => {
-                processFilter = value;
-                refreshHunterModal();
-            };
-        }
-
         modalBody.innerHTML = content;
+
+        // Attach event listeners using delegation (safer than inline handlers)
+        const searchInput = document.getElementById('process-search-input');
+        if (searchInput) {
+            searchInput.addEventListener('input', (e) => {
+                processFilter = e.target.value;
+                refreshHunterModal();
+            });
+        }
+
+        const processList = document.getElementById('process-list');
+        if (processList) {
+            processList.addEventListener('click', async (e) => {
+                const btn = e.target.closest('.kill-btn[data-pid]');
+                if (btn && !btn.disabled) {
+                    const pid = parseInt(btn.dataset.pid, 10);
+                    const name = btn.dataset.name;
+                    if (confirm(`Are you sure you want to kill ${name} (PID: ${pid})?`)) {
+                        const result = await window.sys.killProcess(pid);
+                        if (result.success) refreshHunterModal();
+                        else alert('Failed to kill process: ' + result.error);
+                    }
+                }
+            });
+        }
+
+        // Sort header click handlers
+        document.querySelectorAll('[data-sort]').forEach(el => {
+            el.addEventListener('click', () => {
+                processSortBy = el.dataset.sort;
+                refreshHunterModal();
+            });
+        });
     } catch (e) { console.error(e); }
 }
 
@@ -845,7 +876,8 @@ function restoreSnapshot(snap) {
 
 // Main loop tick - extracted so we can restart with new interval
 async function mainLoopTick() {
-    if (isTimeTraveling) return; // Pause updates if time traveling
+    if (isTimeTraveling || isUpdating) return; // Pause updates if time traveling or already updating
+    isUpdating = true;
 
     try {
         // Fetch all data in parallel for snapshot consistency
@@ -899,13 +931,29 @@ async function mainLoopTick() {
             });
         }
 
-    } catch (e) { console.error(e); }
+    } catch (e) {
+        console.error('Main loop error:', e);
+    } finally {
+        isUpdating = false;
+    }
 }
 
 function startMainLoop() {
     if (mainLoopHandle) clearInterval(mainLoopHandle);
     mainLoopHandle = setInterval(mainLoopTick, updateInterval);
 }
+
+// Cleanup on window close
+window.addEventListener('beforeunload', () => {
+    if (mainLoopHandle) {
+        clearInterval(mainLoopHandle);
+        mainLoopHandle = null;
+    }
+    if (modalInterval) {
+        clearInterval(modalInterval);
+        modalInterval = null;
+    }
+});
 
 startMainLoop();
 
@@ -964,16 +1012,30 @@ function showSessionStatsModal() {
 }
 
 // Update session stats with threshold warnings
+// Cache DOM references for threshold warnings
+const cpuCard = document.querySelector('.cpu-card');
+const memCard = document.querySelector('.memory-card');
+
 function updateSessionStats(cpu, mem, netData) {
     // Track CPU
     const cpuLoad = cpu.currentLoad;
     sessionStats.cpuSamples.push(cpuLoad);
     if (cpuLoad > sessionStats.peakCPU) sessionStats.peakCPU = cpuLoad;
 
+    // Trim to prevent unbounded growth (keep last MAX_STAT_SAMPLES)
+    if (sessionStats.cpuSamples.length > MAX_STAT_SAMPLES) {
+        sessionStats.cpuSamples.shift();
+    }
+
     // Track Memory
     const memPercent = (mem.active / mem.total) * 100;
     sessionStats.memorySamples.push(memPercent);
     if (memPercent > sessionStats.peakMemory) sessionStats.peakMemory = memPercent;
+
+    // Trim to prevent unbounded growth
+    if (sessionStats.memorySamples.length > MAX_STAT_SAMPLES) {
+        sessionStats.memorySamples.shift();
+    }
 
     // Track Network (session totals)
     if (sessionStats.initialNetworkDown === null) {
@@ -984,9 +1046,6 @@ function updateSessionStats(cpu, mem, netData) {
     sessionStats.totalNetworkUp = netData.totalTx - sessionStats.initialNetworkUp;
 
     // Threshold Warnings
-    const cpuCard = document.querySelector('.cpu-card');
-    const memCard = document.querySelector('.memory-card');
-
     if (cpuLoad > 90) {
         cpuCard.classList.add('warning-critical');
         cpuCard.classList.remove('warning-high');
