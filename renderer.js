@@ -1,8 +1,20 @@
-const updateInterval = 1000;
+// User-configurable settings (persisted in localStorage)
+const settings = {
+    refreshRate: parseInt(localStorage.getItem('refreshRate')) || 1000,
+    historyLength: parseInt(localStorage.getItem('historyLength')) || 60
+};
+
+let updateInterval = settings.refreshRate;
 const historyBuffer = [];
-const MAX_HISTORY = 60;
+let MAX_HISTORY = settings.historyLength;
 let isTimeTraveling = false;
 let currentSnapshot = null;
+let mainLoopHandle = null;
+let isMiniMode = false;
+let hasBattery = false;
+let isUpdating = false; // Guard flag to prevent async overlap
+
+const MAX_STAT_SAMPLES = 3600; // Cap session stats at 1 hour of samples
 
 // Session Statistics
 const sessionStats = {
@@ -22,6 +34,17 @@ let processFilter = '';
 
 // Helper to deep clone snapshot
 const clone = (obj) => JSON.parse(JSON.stringify(obj));
+
+// HTML escape helper to prevent injection
+function escapeHtml(str) {
+    if (typeof str !== 'string') return str;
+    return str
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
 
 async function updateCPU() {
     try {
@@ -141,6 +164,41 @@ async function updateGPU() {
     } catch (e) { console.error(e); }
 }
 
+async function updateBattery() {
+    try {
+        const battery = await window.sys.getBattery();
+        const card = document.getElementById('battery-card');
+
+        if (!battery.hasBattery) {
+            card.style.display = 'none';
+            hasBattery = false;
+            return;
+        }
+
+        hasBattery = true;
+        card.style.display = '';
+
+        const pct = battery.percent || 0;
+        document.getElementById('battery-percent').innerText = `${pct}%`;
+        document.getElementById('battery-progress').style.width = `${pct}%`;
+
+        let status = battery.isCharging ? '⚡ Charging' : '🔋 On battery';
+        if (battery.acConnected && !battery.isCharging) status = '🔌 Plugged in';
+        if (battery.timeRemaining && battery.timeRemaining > 0 && !battery.isCharging) {
+            const hrs = Math.floor(battery.timeRemaining / 60);
+            const mins = battery.timeRemaining % 60;
+            status += ` • ${hrs}h ${mins}m left`;
+        }
+        document.getElementById('battery-status').innerText = status;
+
+        // Color the progress bar based on level
+        const fill = document.getElementById('battery-progress');
+        if (pct <= 20) fill.style.backgroundColor = 'var(--accent-gpu)';
+        else if (pct <= 50) fill.style.backgroundColor = 'var(--accent-disk)';
+        else fill.style.backgroundColor = 'var(--accent-mem)';
+    } catch (e) { console.error(e); }
+}
+
 // Modal Logic
 const modalOverlay = document.getElementById('modal-overlay');
 const modalTitle = document.getElementById('modal-title');
@@ -150,6 +208,11 @@ const modalClose = document.getElementById('modal-close');
 let modalInterval = null;
 
 function showModal(title, content) {
+    // Clear any existing modal interval to prevent orphaned intervals
+    if (modalInterval) {
+        clearInterval(modalInterval);
+        modalInterval = null;
+    }
     modalTitle.innerText = title;
     modalBody.innerHTML = content;
     modalOverlay.classList.add('active');
@@ -196,6 +259,20 @@ document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 's') {
         e.preventDefault();
         showSessionStatsModal();
+        return;
+    }
+
+    // Cmd/Ctrl + M - Toggle Mini Mode
+    if ((e.metaKey || e.ctrlKey) && e.key === 'm') {
+        e.preventDefault();
+        toggleMiniMode();
+        return;
+    }
+
+    // Cmd/Ctrl + , - Open Settings
+    if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+        e.preventDefault();
+        showSettingsModal();
         return;
     }
 });
@@ -496,35 +573,39 @@ async function refreshHunterModal() {
         const cpuClass = processSortBy === 'cpu' ? 'active-sort' : '';
         const memClass = processSortBy === 'mem' ? 'active-sort' : '';
 
+        const escapedFilter = escapeHtml(processFilter);
         let content = `
-            <input type="text" class="process-search" placeholder="Search processes by name or PID..." value="${processFilter}" oninput="updateProcessFilter(this.value)">
+            <input type="text" class="process-search" id="process-search-input" placeholder="Search processes by name or PID..." value="${escapedFilter}">
             <div class="process-table-header">
                 <span class="col-name">Name</span>
                 <span class="col-pid">PID</span>
                 <span class="col-user">User</span>
-                <span class="col-cpu ${cpuClass}" onclick="setProcessSort('cpu')">CPU ${processSortBy === 'cpu' ? '▼' : ''}</span>
-                <span class="col-mem ${memClass}" onclick="setProcessSort('mem')">Mem ${processSortBy === 'mem' ? '▼' : ''}</span>
+                <span class="col-cpu ${cpuClass}" data-sort="cpu">CPU ${processSortBy === 'cpu' ? '▼' : ''}</span>
+                <span class="col-mem ${memClass}" data-sort="mem">Mem ${processSortBy === 'mem' ? '▼' : ''}</span>
                 <span class="col-action">Action</span>
             </div>
-            <div class="process-list">
+            <div class="process-list" id="process-list">
         `;
 
         if (processes.length === 0) {
-            content += `<div class="no-results">No processes match "${processFilter}"</div>`;
+            content += `<div class="no-results">No processes match "${escapedFilter}"</div>`;
         } else {
             processes.forEach(p => {
                 const isCritical = isCriticalProcess(p);
                 const rowClass = isCritical ? 'process-row critical' : 'process-row safe';
                 const statusIcon = isCritical ? '🔴' : '🟢';
+                const safeName = escapeHtml(p.name);
+                const safeCommand = escapeHtml(p.command);
+                const safeUser = escapeHtml(p.user);
                 const actionBtn = isCritical
                     ? `<button class="kill-btn disabled" disabled title="System Process">🔒</button>`
-                    : `<button class="kill-btn" onclick="killProcess(${p.pid}, '${p.name.replace(/'/g, "\\'")}')">💀</button>`;
+                    : `<button class="kill-btn" data-pid="${p.pid}" data-name="${safeName}">💀</button>`;
 
                 content += `
                     <div class="${rowClass}">
-                        <span class="col-name" title="${p.command}">${statusIcon} ${p.name}</span>
+                        <span class="col-name" title="${safeCommand}">${statusIcon} ${safeName}</span>
                         <span class="col-pid">${p.pid}</span>
-                        <span class="col-user">${p.user}</span>
+                        <span class="col-user">${safeUser}</span>
                         <span class="col-cpu">${p.cpu.toFixed(1)}%</span>
                         <span class="col-mem">${(p.mem).toFixed(1)}%</span>
                         <span class="col-action">${actionBtn}</span>
@@ -535,32 +616,40 @@ async function refreshHunterModal() {
 
         content += `</div>`;
 
-        // Inject global handlers if not exists
-        if (!window.killProcess) {
-            window.killProcess = async (pid, name) => {
-                if (confirm(`Are you sure you want to kill ${name} (PID: ${pid})?`)) {
-                    const result = await window.sys.killProcess(pid);
-                    if (result.success) refreshHunterModal();
-                    else alert('Failed to kill process: ' + result.error);
-                }
-            };
-        }
-
-        if (!window.setProcessSort) {
-            window.setProcessSort = (sortBy) => {
-                processSortBy = sortBy;
-                refreshHunterModal();
-            };
-        }
-
-        if (!window.updateProcessFilter) {
-            window.updateProcessFilter = (value) => {
-                processFilter = value;
-                refreshHunterModal();
-            };
-        }
-
         modalBody.innerHTML = content;
+
+        // Attach event listeners using delegation (safer than inline handlers)
+        const searchInput = document.getElementById('process-search-input');
+        if (searchInput) {
+            searchInput.addEventListener('input', (e) => {
+                processFilter = e.target.value;
+                refreshHunterModal();
+            });
+        }
+
+        const processList = document.getElementById('process-list');
+        if (processList) {
+            processList.addEventListener('click', async (e) => {
+                const btn = e.target.closest('.kill-btn[data-pid]');
+                if (btn && !btn.disabled) {
+                    const pid = parseInt(btn.dataset.pid, 10);
+                    const name = btn.dataset.name;
+                    if (confirm(`Are you sure you want to kill ${name} (PID: ${pid})?`)) {
+                        const result = await window.sys.killProcess(pid);
+                        if (result.success) refreshHunterModal();
+                        else alert('Failed to kill process: ' + result.error);
+                    }
+                }
+            });
+        }
+
+        // Sort header click handlers
+        document.querySelectorAll('[data-sort]').forEach(el => {
+            el.addEventListener('click', () => {
+                processSortBy = el.dataset.sort;
+                refreshHunterModal();
+            });
+        });
     } catch (e) { console.error(e); }
 }
 
@@ -575,8 +664,119 @@ const statsToggle = document.getElementById('stats-toggle');
 statsToggle.addEventListener('click', () => {
     showSessionStatsModal();
 });
+
+// Settings Modal
+const settingsToggle = document.getElementById('settings-toggle');
+settingsToggle.addEventListener('click', showSettingsModal);
+
+function showSettingsModal() {
+    const refreshOptions = [
+        { value: 1000, label: '1 second (default)' },
+        { value: 2000, label: '2 seconds' },
+        { value: 5000, label: '5 seconds' }
+    ];
+    const historyOptions = [
+        { value: 60, label: '60 seconds (default)' },
+        { value: 120, label: '2 minutes' },
+        { value: 300, label: '5 minutes' }
+    ];
+
+    const refreshHtml = refreshOptions.map(o =>
+        `<option value="${o.value}" ${settings.refreshRate === o.value ? 'selected' : ''}>${o.label}</option>`
+    ).join('');
+    const historyHtml = historyOptions.map(o =>
+        `<option value="${o.value}" ${settings.historyLength === o.value ? 'selected' : ''}>${o.label}</option>`
+    ).join('');
+
+    const content = `
+        <div class="modal-section-title">Refresh Rate</div>
+        <p class="settings-help">How often metrics update. Higher intervals reduce CPU usage.</p>
+        <select class="settings-select" id="settings-refresh">${refreshHtml}</select>
+
+        <div class="modal-section-title">Time Travel History</div>
+        <p class="settings-help">How far back you can scrub through past metrics.</p>
+        <select class="settings-select" id="settings-history">${historyHtml}</select>
+
+        <div class="modal-section-title">Export Data</div>
+        <p class="settings-help">Save current history buffer to a JSON file.</p>
+        <button class="settings-btn" onclick="exportHistoryJSON()">Export History (${historyBuffer.length} snapshots)</button>
+
+        <div style="margin-top: 20px; display:flex; gap:10px; justify-content:flex-end;">
+            <button class="settings-btn" onclick="applySettings()">Apply</button>
+        </div>
+    `;
+
+    showModal('Settings ⚙️', content);
+
+    if (!window.applySettings) {
+        window.applySettings = () => {
+            const newRate = parseInt(document.getElementById('settings-refresh').value);
+            const newHistory = parseInt(document.getElementById('settings-history').value);
+
+            if (newRate !== settings.refreshRate) {
+                settings.refreshRate = newRate;
+                updateInterval = newRate;
+                localStorage.setItem('refreshRate', newRate);
+                startMainLoop();
+            }
+
+            if (newHistory !== settings.historyLength) {
+                settings.historyLength = newHistory;
+                MAX_HISTORY = newHistory;
+                localStorage.setItem('historyLength', newHistory);
+                // Trim buffer if shrinking
+                while (historyBuffer.length > MAX_HISTORY) historyBuffer.shift();
+                // Update slider range
+                timeSlider.max = MAX_HISTORY;
+                timeSlider.value = MAX_HISTORY;
+            }
+
+            closeModal();
+        };
+    }
+
+    if (!window.exportHistoryJSON) {
+        window.exportHistoryJSON = () => {
+            const data = {
+                exportedAt: new Date().toISOString(),
+                sessionStart: new Date(sessionStats.sessionStart).toISOString(),
+                snapshotCount: historyBuffer.length,
+                snapshots: historyBuffer
+            };
+            const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `macsentinel-history-${Date.now()}.json`;
+            a.click();
+            URL.revokeObjectURL(url);
+        };
+    }
+}
+
+// Mini Mode Toggle
+const miniToggle = document.getElementById('mini-toggle');
+miniToggle.addEventListener('click', toggleMiniMode);
+
+async function toggleMiniMode() {
+    isMiniMode = !isMiniMode;
+    if (isMiniMode) {
+        document.body.classList.add('mini-mode');
+        await window.sys.resizeWindow({ width: 280, height: 200, alwaysOnTop: true });
+        miniToggle.setAttribute('data-tooltip', 'Exit Mini Mode (Cmd+M)');
+    } else {
+        document.body.classList.remove('mini-mode');
+        await window.sys.resizeWindow({ width: 800, height: 600, alwaysOnTop: false });
+        miniToggle.setAttribute('data-tooltip', 'Mini Mode (Cmd+M)');
+    }
+}
+
 const timeSlider = document.getElementById('time-slider');
 const timeDisplay = document.getElementById('time-display');
+
+// Apply persisted history length to slider
+timeSlider.max = MAX_HISTORY;
+timeSlider.value = MAX_HISTORY;
 
 timeSlider.addEventListener('input', (e) => {
     const val = parseInt(e.target.value);
@@ -674,9 +874,10 @@ function restoreSnapshot(snap) {
     document.getElementById('net-total-up').innerText = formatBytes(snap.net.totalTx);
 }
 
-// Loop
-setInterval(async () => {
-    if (isTimeTraveling) return; // Pause updates if time traveling
+// Main loop tick - extracted so we can restart with new interval
+async function mainLoopTick() {
+    if (isTimeTraveling || isUpdating) return; // Pause updates if time traveling or already updating
+    isUpdating = true;
 
     try {
         // Fetch all data in parallel for snapshot consistency
@@ -712,6 +913,9 @@ setInterval(async () => {
         // Update UI (Live)
         restoreSnapshot({ cpu, mem, disk: rootDisk, net: netData });
 
+        // Update battery (cheap, just an additional IPC call)
+        updateBattery();
+
         // Zen Mode Logic
         const duration = 4 - (cpu.currentLoad / 100) * 3.5;
         document.body.style.setProperty('--breathing-speed', `${duration}s`);
@@ -727,9 +931,31 @@ setInterval(async () => {
             });
         }
 
-    } catch (e) { console.error(e); }
+    } catch (e) {
+        console.error('Main loop error:', e);
+    } finally {
+        isUpdating = false;
+    }
+}
 
-}, updateInterval);
+function startMainLoop() {
+    if (mainLoopHandle) clearInterval(mainLoopHandle);
+    mainLoopHandle = setInterval(mainLoopTick, updateInterval);
+}
+
+// Cleanup on window close
+window.addEventListener('beforeunload', () => {
+    if (mainLoopHandle) {
+        clearInterval(mainLoopHandle);
+        mainLoopHandle = null;
+    }
+    if (modalInterval) {
+        clearInterval(modalInterval);
+        modalInterval = null;
+    }
+});
+
+startMainLoop();
 
 // Session Stats Modal
 function showSessionStatsModal() {
@@ -777,6 +1003,8 @@ function showSessionStatsModal() {
         <div class="detail-row"><span class="detail-label">Zen Mode</span><span class="detail-value">Cmd+Z</span></div>
         <div class="detail-row"><span class="detail-label">Process Hunter</span><span class="detail-value">Cmd+P</span></div>
         <div class="detail-row"><span class="detail-label">Session Stats</span><span class="detail-value">Cmd+S</span></div>
+        <div class="detail-row"><span class="detail-label">Mini Mode</span><span class="detail-value">Cmd+M</span></div>
+        <div class="detail-row"><span class="detail-label">Settings</span><span class="detail-value">Cmd+,</span></div>
         <div class="detail-row"><span class="detail-label">Close Modal</span><span class="detail-value">Esc</span></div>
     `;
 
@@ -784,16 +1012,30 @@ function showSessionStatsModal() {
 }
 
 // Update session stats with threshold warnings
+// Cache DOM references for threshold warnings
+const cpuCard = document.querySelector('.cpu-card');
+const memCard = document.querySelector('.memory-card');
+
 function updateSessionStats(cpu, mem, netData) {
     // Track CPU
     const cpuLoad = cpu.currentLoad;
     sessionStats.cpuSamples.push(cpuLoad);
     if (cpuLoad > sessionStats.peakCPU) sessionStats.peakCPU = cpuLoad;
 
+    // Trim to prevent unbounded growth (keep last MAX_STAT_SAMPLES)
+    if (sessionStats.cpuSamples.length > MAX_STAT_SAMPLES) {
+        sessionStats.cpuSamples.shift();
+    }
+
     // Track Memory
     const memPercent = (mem.active / mem.total) * 100;
     sessionStats.memorySamples.push(memPercent);
     if (memPercent > sessionStats.peakMemory) sessionStats.peakMemory = memPercent;
+
+    // Trim to prevent unbounded growth
+    if (sessionStats.memorySamples.length > MAX_STAT_SAMPLES) {
+        sessionStats.memorySamples.shift();
+    }
 
     // Track Network (session totals)
     if (sessionStats.initialNetworkDown === null) {
@@ -804,9 +1046,6 @@ function updateSessionStats(cpu, mem, netData) {
     sessionStats.totalNetworkUp = netData.totalTx - sessionStats.initialNetworkUp;
 
     // Threshold Warnings
-    const cpuCard = document.querySelector('.cpu-card');
-    const memCard = document.querySelector('.memory-card');
-
     if (cpuLoad > 90) {
         cpuCard.classList.add('warning-critical');
         cpuCard.classList.remove('warning-high');
@@ -829,5 +1068,5 @@ function updateSessionStats(cpu, mem, netData) {
 }
 
 // Initial Load
-// updateCPU(); ... removed individual calls in favor of loop
 updateGPU();
+updateBattery();

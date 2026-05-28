@@ -12,6 +12,8 @@
     <div class="title-bar">
         <span>MacSentinel</span>
         <div class="window-controls">
+            <button id="settings-toggle" class="icon-btn" data-tooltip="Settings (Cmd+,)">⚙️</button>
+            <button id="mini-toggle" class="icon-btn" data-tooltip="Mini Mode (Cmd+M)">🗗</button>
             <button id="stats-toggle" class="icon-btn" data-tooltip="Session Stats (Cmd+S)">📊</button>
             <button id="hunter-toggle" class="icon-btn" data-tooltip="Ghost Hunter (Cmd+P)">👻</button>
             <button id="zen-toggle" class="icon-btn" data-tooltip="Zen Mode (Cmd+Z)">🧘</button>
@@ -96,6 +98,19 @@
             </div>
             <div class="metric-medium" id="gpu-name">Loading...</div>
             <div class="metric-detail" id="gpu-vram"></div>
+        </div>
+
+        <!-- Battery Card -->
+        <div class="card battery-card" id="battery-card" style="display:none;">
+            <div class="card-header">
+                <span class="icon">🔋</span>
+                <h2>Battery</h2>
+            </div>
+            <div class="metric-large" id="battery-percent">0%</div>
+            <div class="metric-detail" id="battery-status">Loading...</div>
+            <div class="progress-bar">
+                <div class="progress-fill" id="battery-progress"></div>
+            </div>
         </div>
     </div>
 

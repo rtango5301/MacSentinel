@@ -14,5 +14,11 @@ contextBridge.exposeInMainWorld('sys', {
 
     // Process Hunter
     getProcesses: () => ipcRenderer.invoke('get-processes'),
-    killProcess: (pid) => ipcRenderer.invoke('kill-process', pid)
+    killProcess: (pid) => ipcRenderer.invoke('kill-process', pid),
+
+    // Battery
+    getBattery: () => ipcRenderer.invoke('get-battery-metrics'),
+
+    // Window control
+    resizeWindow: (opts) => ipcRenderer.invoke('resize-window', opts)
 });

@@ -87,12 +87,62 @@ ipcMain.handle('get-processes', async () => {
     return processes;
 });
 
+// Protected system processes that cannot be killed
+const PROTECTED_PROCESSES = ['kernel_task', 'launchd', 'WindowServer', 'syslogd', 'UserEventAgent', 'kextd', 'fseventsd', 'loginwindow', 'dock', 'Finder', 'systemstats', 'coreduetd', 'cfprefsd'];
+
 ipcMain.handle('kill-process', async (event, pid) => {
     try {
+        // Validate PID is a positive integer
+        if (!Number.isInteger(pid) || pid <= 0) {
+            return { success: false, error: 'Invalid PID' };
+        }
+
+        // Check if this is a protected system process (by PID 1 = launchd)
+        if (pid === 1) {
+            return { success: false, error: 'Cannot kill system process' };
+        }
+
         process.kill(pid);
         return { success: true };
     } catch (e) {
         console.error(`Failed to kill process ${pid}:`, e);
+        return { success: false, error: e.message };
+    }
+});
+
+ipcMain.handle('get-battery-metrics', async () => {
+    try {
+        const battery = await si.battery();
+        return battery;
+    } catch (e) {
+        console.error('Failed to get battery metrics:', e);
+        return { hasBattery: false };
+    }
+});
+
+ipcMain.handle('resize-window', async (event, { width, height, alwaysOnTop }) => {
+    try {
+        // Validate and clamp dimensions
+        const minWidth = 200, maxWidth = 2000;
+        const minHeight = 150, maxHeight = 1500;
+
+        if (typeof width !== 'number' || typeof height !== 'number') {
+            return { success: false, error: 'Invalid dimensions' };
+        }
+
+        const safeWidth = Math.max(minWidth, Math.min(maxWidth, Math.round(width)));
+        const safeHeight = Math.max(minHeight, Math.min(maxHeight, Math.round(height)));
+
+        const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+        if (!win) {
+            return { success: false, error: 'No window found' };
+        }
+
+        win.setSize(safeWidth, safeHeight, true);
+        win.setAlwaysOnTop(alwaysOnTop === true);
+        return { success: true, width: safeWidth, height: safeHeight };
+    } catch (e) {
+        console.error('Failed to resize window:', e);
         return { success: false, error: e.message };
     }
 });
