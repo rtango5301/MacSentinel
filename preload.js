@@ -20,5 +20,6 @@ contextBridge.exposeInMainWorld('sys', {
     getBattery: () => ipcRenderer.invoke('get-battery-metrics'),
 
     // Window control
-    resizeWindow: (opts) => ipcRenderer.invoke('resize-window', opts)
+    resizeWindow: (opts) => ipcRenderer.invoke('resize-window', opts),
+    hideToMenuBar: () => ipcRenderer.invoke('hide-to-menu-bar')
 });

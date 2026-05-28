@@ -199,6 +199,115 @@ async function updateBattery() {
     } catch (e) { console.error(e); }
 }
 
+// Temperature card DOM refs cached to avoid repeated queries
+const tempCard = document.querySelector('.temp-card');
+
+async function updateTemperature() {
+    try {
+        const details = await window.sys.getCPUDetails();
+        const temp = details.temp;
+        const mainTemp = (temp.main && temp.main > 0) ? temp.main : null;
+
+        document.getElementById('temp-main').innerText = mainTemp ? `${Math.round(mainTemp)}°C` : 'N/A';
+
+        let status = 'Unknown';
+        if (mainTemp) {
+            if (mainTemp < 50) status = 'Cool';
+            else if (mainTemp < 70) status = 'Warm';
+            else if (mainTemp < 85) status = 'Hot';
+            else status = 'Critical!';
+        }
+        document.getElementById('temp-status').innerText = status;
+
+        // Per-core temperature bars
+        const barsContainer = document.getElementById('temp-bars');
+        const cores = (temp.cores || []).filter(t => t > 0);
+
+        if (cores.length > 0 && barsContainer.children.length !== cores.length) {
+            barsContainer.innerHTML = '';
+            cores.forEach(() => {
+                const bar = document.createElement('div');
+                bar.className = 'temp-bar';
+                barsContainer.appendChild(bar);
+            });
+        }
+
+        Array.from(barsContainer.children).forEach((bar, i) => {
+            const coreTemp = cores[i];
+            if (coreTemp == null) return;
+            // Map 30–100°C → 5–100% height
+            bar.style.height = `${Math.max(5, Math.min(100, ((coreTemp - 30) / 70) * 100))}%`;
+            bar.classList.remove('temp-cool', 'temp-warm', 'temp-hot');
+            if (coreTemp < 50) bar.classList.add('temp-cool');
+            else if (coreTemp < 70) bar.classList.add('temp-warm');
+            else bar.classList.add('temp-hot');
+        });
+
+        // Warning thresholds on temp card
+        if (mainTemp > 85) {
+            tempCard.classList.add('warning-critical');
+            tempCard.classList.remove('warning-high');
+        } else if (mainTemp > 75) {
+            tempCard.classList.add('warning-high');
+            tempCard.classList.remove('warning-critical');
+        } else {
+            tempCard.classList.remove('warning-high', 'warning-critical');
+        }
+    } catch (e) { console.error('Temperature update error:', e); }
+}
+
+// ── Sparklines ──────────────────────────────────────────────────────────────
+
+function renderSparkline(canvas, data, color) {
+    if (!canvas || data.length < 2) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const cssW = canvas.clientWidth || 200;
+    const cssH = canvas.clientHeight || 36;
+
+    canvas.width = cssW * dpr;
+    canvas.height = cssH * dpr;
+
+    const ctx = canvas.getContext('2d');
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, cssW, cssH);
+
+    const step = cssW / (data.length - 1);
+
+    // Filled gradient area
+    const gradient = ctx.createLinearGradient(0, 0, 0, cssH);
+    gradient.addColorStop(0, color + '55');
+    gradient.addColorStop(1, color + '08');
+
+    ctx.beginPath();
+    ctx.moveTo(0, cssH);
+    data.forEach((v, i) => ctx.lineTo(i * step, cssH - (Math.min(100, v) / 100) * cssH));
+    ctx.lineTo((data.length - 1) * step, cssH);
+    ctx.closePath();
+    ctx.fillStyle = gradient;
+    ctx.fill();
+
+    // Line on top
+    ctx.beginPath();
+    data.forEach((v, i) => {
+        const x = i * step;
+        const y = cssH - (Math.min(100, v) / 100) * cssH;
+        i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+}
+
+function updateSparklines() {
+    if (historyBuffer.length < 2) return;
+    const cpuData = historyBuffer.map(s => s.cpu.currentLoad);
+    const memData = historyBuffer.map(s => (s.mem.active / s.mem.total) * 100);
+    renderSparkline(document.getElementById('cpu-sparkline'), cpuData, '#007aff');
+    renderSparkline(document.getElementById('mem-sparkline'), memData, '#34c759');
+}
+
 // Modal Logic
 const modalOverlay = document.getElementById('modal-overlay');
 const modalTitle = document.getElementById('modal-title');
@@ -516,11 +625,48 @@ document.querySelector('.gpu-card').addEventListener('click', async () => {
     } catch (e) { console.error(e); }
 });
 
+// Temperature Card Click Handler
+document.querySelector('.temp-card').addEventListener('click', () => {
+    showModal('Temperature Details 🌡️', 'Loading...');
+    refreshTemperatureModal();
+    modalInterval = setInterval(refreshTemperatureModal, 1000);
+});
+
+async function refreshTemperatureModal() {
+    try {
+        const details = await window.sys.getCPUDetails();
+        const temp = details.temp;
+
+        let content = `
+            <div class="detail-row"><span class="detail-label">CPU Package</span><span class="detail-value">${temp.main > 0 ? Math.round(temp.main) + '°C' : 'N/A'}</span></div>
+            <div class="detail-row"><span class="detail-label">Max Core</span><span class="detail-value">${temp.max > 0 ? Math.round(temp.max) + '°C' : 'N/A'}</span></div>
+        `;
+
+        if (temp.cores && temp.cores.filter(t => t > 0).length > 0) {
+            content += `<div class="modal-section-title">Core Temperatures</div>`;
+            temp.cores.filter(t => t > 0).forEach((coreTemp, i) => {
+                const pct = Math.min(100, (coreTemp / 100) * 100);
+                const color = coreTemp < 50 ? 'var(--accent-mem)' : coreTemp < 70 ? 'var(--accent-disk)' : 'var(--accent-gpu)';
+                content += `
+                    <div class="modal-bar-group">
+                        <div class="modal-bar-label"><span>Core ${i}</span><span>${Math.round(coreTemp)}°C</span></div>
+                        <div class="modal-bar-track">
+                            <div class="modal-bar-fill" style="width:${pct}%; background-color:${color};"></div>
+                        </div>
+                    </div>`;
+            });
+        } else {
+            content += `<p style="color:var(--text-secondary); font-size:0.9em;">Per-core data unavailable on this system.</p>`;
+        }
+
+        modalBody.innerHTML = content;
+    } catch (e) { console.error(e); modalBody.innerHTML = `<div style="color:red;">Error: ${e.message}</div>`; }
+}
+
 // Zen Mode Toggle
 const zenToggle = document.getElementById('zen-toggle');
 zenToggle.addEventListener('click', () => {
     document.body.classList.toggle('zen-mode');
-    // Optional: Toggle button text/icon if needed
 });
 
 
@@ -754,6 +900,12 @@ function showSettingsModal() {
     }
 }
 
+// Menu Bar Toggle
+const menubarToggle = document.getElementById('menubar-toggle');
+menubarToggle.addEventListener('click', () => {
+    window.sys.hideToMenuBar();
+});
+
 // Mini Mode Toggle
 const miniToggle = document.getElementById('mini-toggle');
 miniToggle.addEventListener('click', toggleMiniMode);
@@ -913,8 +1065,12 @@ async function mainLoopTick() {
         // Update UI (Live)
         restoreSnapshot({ cpu, mem, disk: rootDisk, net: netData });
 
-        // Update battery (cheap, just an additional IPC call)
+        // Update battery and temperature (independent IPC calls)
         updateBattery();
+        updateTemperature();
+
+        // Update sparkline graphs from history buffer
+        updateSparklines();
 
         // Zen Mode Logic
         const duration = 4 - (cpu.currentLoad / 100) * 3.5;
@@ -1070,3 +1226,4 @@ function updateSessionStats(cpu, mem, netData) {
 // Initial Load
 updateGPU();
 updateBattery();
+updateTemperature();

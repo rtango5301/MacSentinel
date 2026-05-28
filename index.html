@@ -12,6 +12,7 @@
     <div class="title-bar">
         <span>MacSentinel</span>
         <div class="window-controls">
+            <button id="menubar-toggle" class="icon-btn" data-tooltip="Hide to Menu Bar">📌</button>
             <button id="settings-toggle" class="icon-btn" data-tooltip="Settings (Cmd+,)">⚙️</button>
             <button id="mini-toggle" class="icon-btn" data-tooltip="Mini Mode (Cmd+M)">🗗</button>
             <button id="stats-toggle" class="icon-btn" data-tooltip="Session Stats (Cmd+S)">📊</button>
@@ -29,6 +30,7 @@
             <div class="metric-large" id="cpu-load">0%</div>
             <div class="metric-detail" id="cpu-cores">Loading cores...</div>
             <div class="bar-container" id="cpu-bars"></div>
+            <canvas id="cpu-sparkline" class="sparkline"></canvas>
         </div>
 
         <!-- Memory Card -->
@@ -42,6 +44,7 @@
             <div class="progress-bar">
                 <div class="progress-fill" id="mem-progress"></div>
             </div>
+            <canvas id="mem-sparkline" class="sparkline"></canvas>
         </div>
 
         <!-- Disk Card -->
@@ -98,6 +101,17 @@
             </div>
             <div class="metric-medium" id="gpu-name">Loading...</div>
             <div class="metric-detail" id="gpu-vram"></div>
+        </div>
+
+        <!-- Temperature Card -->
+        <div class="card temp-card">
+            <div class="card-header">
+                <span class="icon">🌡️</span>
+                <h2>Temperature</h2>
+            </div>
+            <div class="metric-large" id="temp-main">--°C</div>
+            <div class="metric-detail" id="temp-status">Loading...</div>
+            <div class="bar-container" id="temp-bars"></div>
         </div>
 
         <!-- Battery Card -->

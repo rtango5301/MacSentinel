@@ -1,9 +1,14 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage } = require('electron');
 const path = require('path');
 const si = require('systeminformation');
 
+let mainWindow = null;
+let tray = null;
+let trayUpdateHandle = null;
+let isQuitting = false;
+
 function createWindow() {
-    const win = new BrowserWindow({
+    mainWindow = new BrowserWindow({
         width: 800,
         height: 600,
         titleBarStyle: 'hidden',
@@ -16,17 +21,108 @@ function createWindow() {
         backgroundColor: '#1e1e1e'
     });
 
-    win.loadFile('index.html');
+    mainWindow.loadFile('index.html');
+
+    // On macOS: hide to tray instead of quitting when window is closed
+    mainWindow.on('close', (e) => {
+        if (process.platform === 'darwin' && !isQuitting && tray) {
+            e.preventDefault();
+            mainWindow.hide();
+        }
+    });
+}
+
+function createTray() {
+    // Use a programmatically generated icon (white circle) as template image
+    const iconSize = 16;
+    const icon = nativeImage.createFromDataURL(
+        `data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAABmJLR0QA/wD/AP+gvaeTAAAAN0lEQVQ4jWNgGAWkgP///w+k2v9TasDIGGA1gBjAiMcAYgAjHgOIAYx4DCAGMOIxgBjAiMcAIAAA//8DAAs4Bu1nHQAAAABJRU5ErkJggg==`
+    );
+    icon.setTemplateImage(true);
+
+    tray = new Tray(icon);
+    tray.setToolTip('MacSentinel');
+
+    // Click: show/hide main window
+    tray.on('click', () => {
+        if (!mainWindow) return;
+        if (mainWindow.isVisible()) {
+            mainWindow.hide();
+        } else {
+            mainWindow.show();
+            mainWindow.focus();
+        }
+    });
+
+    updateTrayMenu();
+    trayUpdateHandle = setInterval(updateTrayMenu, 2000);
+}
+
+async function updateTrayMenu() {
+    try {
+        const [cpu, mem, disks] = await Promise.all([
+            si.currentLoad(),
+            si.mem(),
+            si.fsSize()
+        ]);
+
+        const cpuPct = Math.round(cpu.currentLoad);
+        const memPct = Math.round((mem.active / mem.total) * 100);
+        const root = disks.find(d => d.mount === '/') || disks[0];
+        const diskPct = root ? Math.round(root.use) : 0;
+
+        const isVisible = mainWindow && mainWindow.isVisible();
+        const contextMenu = Menu.buildFromTemplate([
+            { label: `CPU    ${cpuPct}%`, enabled: false },
+            { label: `Memory ${memPct}%`, enabled: false },
+            { label: `Disk   ${diskPct}%`, enabled: false },
+            { type: 'separator' },
+            {
+                label: isVisible ? 'Hide Window' : 'Show Window',
+                click: () => {
+                    if (!mainWindow) return;
+                    if (mainWindow.isVisible()) {
+                        mainWindow.hide();
+                    } else {
+                        mainWindow.show();
+                        mainWindow.focus();
+                    }
+                }
+            },
+            { type: 'separator' },
+            {
+                label: 'Quit MacSentinel',
+                click: () => { isQuitting = true; app.quit(); }
+            }
+        ]);
+
+        tray.setContextMenu(contextMenu);
+        tray.setToolTip(`MacSentinel  CPU ${cpuPct}% · Mem ${memPct}%`);
+    } catch (e) {
+        console.error('Tray update error:', e);
+    }
 }
 
 app.whenReady().then(() => {
     createWindow();
+    createTray();
 
     app.on('activate', () => {
-        if (BrowserWindow.getAllWindows().length === 0) {
+        // On macOS: re-show window when dock icon is clicked
+        if (mainWindow) {
+            mainWindow.show();
+        } else if (BrowserWindow.getAllWindows().length === 0) {
             createWindow();
         }
     });
+});
+
+app.on('before-quit', () => {
+    isQuitting = true;
+    if (trayUpdateHandle) {
+        clearInterval(trayUpdateHandle);
+        trayUpdateHandle = null;
+    }
 });
 
 app.on('window-all-closed', () => {
@@ -118,6 +214,11 @@ ipcMain.handle('get-battery-metrics', async () => {
         console.error('Failed to get battery metrics:', e);
         return { hasBattery: false };
     }
+});
+
+ipcMain.handle('hide-to-menu-bar', async () => {
+    if (mainWindow) mainWindow.hide();
+    return { success: true };
 });
 
 ipcMain.handle('resize-window', async (event, { width, height, alwaysOnTop }) => {
